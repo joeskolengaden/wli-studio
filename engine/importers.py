@@ -56,6 +56,7 @@ def parse_xmodel(text):
     a = root.attrib
     name = a.get("name", "Fixture")
     n = int(a.get("parm1") or a.get("DmxChannelCount") or 1)
+    n = max(1, min(n, 512))                      # a fixture cannot exceed one universe
     names = [s.strip() for s in (a.get("NodeNames", "") or "").split(",")]
     channels = [{"name": (names[i] if i < len(names) and names[i] else "Ch %d" % (i + 1)), "role": "custom", "default": 0}
                 for i in range(max(1, n))]

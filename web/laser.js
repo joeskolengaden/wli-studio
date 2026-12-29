@@ -164,12 +164,20 @@ function sampleEl(el) {
     for (let i = 0; i <= 64; i++) { const a = i / 64 * 2 * Math.PI; p.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); } return [p]; }
   return [];
 }
+// Parse an untrusted SVG inertly (nothing in it runs or loads), then strip anything active
+// before it joins the page so path geometry can be measured.
+function safeSVG(text) {
+  const svg = new DOMParser().parseFromString(text, "text/html").querySelector("svg");
+  if (!svg) return null;
+  svg.querySelectorAll("script,foreignObject,image,animate,set,iframe").forEach((el) => el.remove());
+  [svg, ...svg.querySelectorAll("*")].forEach((el) => [...el.attributes].forEach((a) => { if (/^on|href$/i.test(a.name)) el.removeAttribute(a.name); }));
+  return document.importNode(svg, true);
+}
 function loadSVG(text) {
   const host = document.createElement("div"); host.style.cssText = "position:absolute;left:-9999px;width:0;height:0;overflow:hidden";
-  host.innerHTML = text;                    // HTML parser builds real SVG elements (geometry methods work)
-  document.body.appendChild(host);
-  const svg = host.querySelector("svg");
-  if (!svg) { document.body.removeChild(host); return alert("Not a valid SVG."); }
+  const svg = safeSVG(text);
+  if (!svg) return alert("Not a valid SVG.");
+  host.appendChild(svg); document.body.appendChild(host);
   const paths = [];
   svg.querySelectorAll("path,polyline,polygon,line,rect,circle,ellipse").forEach((el) => {
     let ctm = null; try { ctm = el.getCTM(); } catch (e) {}
@@ -216,7 +224,7 @@ function sampleStar() {                     // built-in 5-point star for instant
 // ---------- export ----------
 async function exportIld() {
   if (!O.laser.length) return toast("Load artwork first.");
-  const name = ($("name").value || "laserart").replace(/[^A-Za-z0-9 _.\-]/g, "");
+  const name = ($("name").value || "laserart").replace(/[\/\\:*?"<>|]/g, "").replace(/^[. ]+/, "") || "laserart";
   const res = await fetch("/api/export/ild", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, points: O.laser }) });
   const j = await res.json();
@@ -238,9 +246,9 @@ function wire() {
   $("flipv").onclick = () => { O.flipV = !O.flipV; build(); };
   $("fit").onclick = () => { $("scale").value = 85; $("scalev").textContent = "85%"; $("ox").value = $("oy").value = $("rot").value = 0; $("oxv").textContent = $("oyv").textContent = "0"; $("rotv").textContent = "0°"; build(); };
   $("recenter").onclick = () => { $("ox").value = $("oy").value = 0; $("oxv").textContent = $("oyv").textContent = "0"; build(); };
-  $("svgfile").onchange = (e) => { const f = e.target.files[0]; if (f) f.text().then(loadSVG); };
+  $("svgfile").onchange = (e) => { const f = e.target.files[0]; if (f) f.text().then(loadSVG); e.target.value = ""; };
   $("imgfile").onchange = (e) => { const f = e.target.files[0]; if (!f) return; const u = URL.createObjectURL(f); const im = new Image();
-    im.onload = () => { loadImage(im); URL.revokeObjectURL(u); }; im.src = u; };
+    im.onload = () => { loadImage(im); URL.revokeObjectURL(u); }; im.src = u; e.target.value = ""; };
   $("sample").onclick = sampleStar;
   $("export").onclick = exportIld;
   $("stream").onclick = async () => {

@@ -150,6 +150,25 @@
     scale: v.scale != null ? v.scale : d.scale, rot: v.rot != null ? v.rot : d.rot,
     dim: v.dim != null ? v.dim : d.dim, color: v.color || d.color }; }
 
+  // cut a polyline at the edge of the field (clamping would pile the beam into a bright line there)
+  function clipPath(pts) {
+    const out = []; let cur = [];
+    for (let i = 1; i < pts.length; i++) {
+      const x0 = pts[i - 1][0], y0 = pts[i - 1][1], dx = pts[i][0] - x0, dy = pts[i][1] - y0;
+      let a = 0, b = 1;
+      for (const [p, q] of [[-dx, x0 + 1], [dx, 1 - x0], [-dy, y0 + 1], [dy, 1 - y0]]) {
+        if (p === 0) { if (q < 0) b = -1; }
+        else if (p < 0) a = Math.max(a, q / p); else b = Math.min(b, q / p);
+      }
+      if (a > b) continue;                                  // segment entirely outside
+      if (!cur.length || a > 0) { if (cur.length > 1) out.push(cur); cur = [[x0 + dx * a, y0 + dy * a]]; }
+      cur.push([x0 + dx * b, y0 + dy * b]);
+      if (b < 1) { out.push(cur); cur = []; }
+    }
+    if (cur.length > 1) out.push(cur);
+    return out;
+  }
+
   // ---- entry -> coloured field paths at absolute time t ----
   function entryPaths(entry, t) {
     if (t < entry.tStart || t >= entry.tEnd) return [];
@@ -169,13 +188,11 @@
     paths = apply3D(paths, entry, lt);
     const tr = interpKeys(entry, t), cs = Math.cos(tr.rot * Math.PI / 180), sn = Math.sin(tr.rot * Math.PI / 180);
     const dim = tr.dim, baseCol = tr.color;
-    return paths.map((p) => ({
-      color: p.color ? scaleColor(p.color, dim) : scaleColor(baseCol, dim),
-      pts: p.pts.map(([x, y]) => {
-        let rx = x * cs - y * sn, ry = x * sn + y * cs;
-        return [clamp(rx * tr.scale + tr.x, -1, 1), clamp(ry * tr.scale + tr.y, -1, 1)];
-      }),
-    }));
+    return paths.flatMap((p) => {
+      const color = p.color ? scaleColor(p.color, dim) : scaleColor(baseCol, dim);
+      const moved = p.pts.map(([x, y]) => [(x * cs - y * sn) * tr.scale + tr.x, (x * sn + y * cs) * tr.scale + tr.y]);
+      return clipPath(moved).map((pts) => ({ color, pts }));
+    });
   }
 
   // angle (radians) of the turn at interior point i of a polyline (0 = straight)
@@ -254,7 +271,7 @@
     return frames;
   }
 
-  const API = { rdp, resample, bbox, normalizeCentered, orderPaths, applyEffect, apply3D,
+  const API = { rdp, resample, bbox, normalizeCentered, orderPaths, applyEffect, apply3D, clipPath,
     interpKeys, entryPaths, buildPoints, compositeAt, renderZoneFrames,
     EFFECTS: ["none", "wave", "wiggle", "glitch", "scroll", "typewriter"] };
   if (typeof module !== "undefined" && module.exports) module.exports = API;

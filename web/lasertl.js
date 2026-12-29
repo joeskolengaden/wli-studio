@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const uid = (p) => p + Math.random().toString(36).slice(2, 8);
 const E = window.LaserEngine, FT = window.LaserFont;
+const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 
 const SW = [["#00ff66", "Green"], ["#00ccff", "Cyan"], ["#ff2a2a", "Red"], ["#ffffff", "White"], ["#ff00d4", "Magenta"], ["#ffcc00", "Amber"]];
 const hex2rgb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
@@ -19,23 +20,28 @@ const UI = { sel: null, selKey: null, t: 0, playing: false, edit: null, _last: 0
 
 // ---------- embed mode: run inside the Sequencer as a live laser panel ----------
 const EMBED = new URLSearchParams(location.search).has("embed");
-let _postPending = 0, _applyingParent = false;
+let _postPending = 0, _applyingParent = false, _lastSent = "";
 function serializeLZ() { return JSON.parse(JSON.stringify({ zones: LZ.zones, entries: LZ.entries, dur: LZ.dur, fps: LZ.fps })); }
 function postLaserData() {               // tell the host Sequencer about edits so they land in SEQ.laser
   if (!EMBED || _applyingParent) return; clearTimeout(_postPending);
-  _postPending = setTimeout(() => { try { parent.postMessage({ type: "wli_laser_data", lz: serializeLZ() }, "*"); } catch (e) {} }, 120);
+  _postPending = setTimeout(() => { const lz = serializeLZ(), now = JSON.stringify(lz); if (now === _lastSent) return; _lastSent = now;
+    try { parent.postMessage({ type: "wli_laser_data", lz }, location.origin); } catch (e) {} }, 120);
 }
 function applyLaserData(L) {              // the host sent the show's stored laser timeline
   _applyingParent = true;                // don't echo the host's own data straight back while applying it
-  if (L) { LZ.zones = (L.zones && L.zones.length) ? L.zones : LZ.zones; LZ.entries = L.entries || [];
+  clearTimeout(_postPending);
+  if (!L) LZ.entries = [];                // a new or laser-less sequence must not inherit the last one's clips
+  else { LZ.zones = (L.zones && L.zones.length) ? L.zones : LZ.zones; LZ.entries = L.entries || [];
     if (L.dur) { LZ.dur = L.dur; $("dur").value = LZ.dur; } if (L.fps) { LZ.fps = L.fps; $("fps").value = LZ.fps; } }
-  UI.sel = LZ.entries[0] ? LZ.entries[0].id : null; renderAll(); _applyingParent = false;
+  UI.sel = LZ.entries[0] ? LZ.entries[0].id : null; UI.selKey = null; refreshEdit(); renderAll(); _lastSent = JSON.stringify(serializeLZ()); _applyingParent = false;
 }
-if (EMBED) addEventListener("message", (ev) => { const m = ev.data; if (!m || !m.type) return;
+if (EMBED) addEventListener("message", (ev) => { const m = ev.data; if (!m || !m.type || ev.origin !== location.origin || ev.source !== parent) return;
   if (m.type === "wli_load_laser") applyLaserData(m.lz);
   else if (m.type === "wli_set_dur") { if (m.dur) { LZ.dur = clamp(+m.dur, 2, 600); $("dur").value = LZ.dur; }
-    if (m.fps) { LZ.fps = clamp(+m.fps, 5, 60); $("fps").value = LZ.fps; } }
+    if (m.fps) { LZ.fps = clamp(+m.fps, 5, 60); $("fps").value = LZ.fps; } _lastSent = JSON.stringify(serializeLZ()); }
 });
+// every kind of edit (sliders, typing, checkboxes, buttons) has to reach the host's copy
+if (EMBED) ["input", "change", "click"].forEach((type) => addEventListener(type, postLaserData, true));
 
 // ---------- content builders ----------
 function textRawPaths(en) {
@@ -91,10 +97,19 @@ function sampleEl(el) {
     for (let i = 0; i <= 64; i++) { const a = i / 64 * 2 * Math.PI; p.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); } return [p]; }
   return [];
 }
+// Parse an untrusted SVG inertly (nothing in it runs or loads), then strip anything active
+// before it joins the page so path geometry can be measured.
+function safeSVG(text) {
+  const svg = new DOMParser().parseFromString(text, "text/html").querySelector("svg");
+  if (!svg) return null;
+  svg.querySelectorAll("script,style,foreignObject,image,animate,set,iframe").forEach((el) => el.remove());
+  [svg, ...svg.querySelectorAll("*")].forEach((el) => [...el.attributes].forEach((a) => { if (/^on|href$/i.test(a.name)) el.removeAttribute(a.name); }));
+  return document.importNode(svg, true);
+}
 function loadSVG(text, label) {
   const host = document.createElement("div"); host.style.cssText = "position:absolute;left:-9999px;width:0;height:0;overflow:hidden";
-  host.innerHTML = text; document.body.appendChild(host);
-  const svg = host.querySelector("svg"); if (!svg) { document.body.removeChild(host); return toast("Not a valid SVG."); }
+  const svg = safeSVG(text); if (!svg) return toast("Not a valid SVG.");
+  host.appendChild(svg); document.body.appendChild(host);
   const paths = [];
   svg.querySelectorAll("path,polyline,polygon,line,rect,circle,ellipse").forEach((el) => {
     let ctm = null; try { ctm = el.getCTM(); } catch (e) {}
@@ -114,8 +129,8 @@ async function loadILDA(file) {
     const b64 = await fileToB64(file);
     const j = await (await fetch("/api/import/ild", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ b64 }) })).json();
     if (!j.ok || !j.count) return toast("No frames found in that .ild.");
-    const frames = j.frames.map((f) => f.paths).filter((pp) => pp.length);
-    if (!frames.length) return toast("That .ild had no drawable points.");
+    const frames = j.frames.map((f) => f.paths);          // dark frames stay: they are part of the timing
+    if (!frames.some((pp) => pp.length)) return toast("That .ild had no drawable points.");
     const label = file.name.replace(/\.(ild|ilda)$/i, "");
     // ILDA points are already a consistent [-1,1] field: keep as-is (no per-frame renormalize = no jitter)
     const en = {
@@ -123,7 +138,7 @@ async function loadILDA(file) {
       tStart: 0, tEnd: LZ.dur, mode3d: "2d", depth: 0.25, tilt: 25, spin: false, spinSpeed: 0.4,
       effect: "none", effAmp: 0.15, effFreq: 2, effSpeed: 1,
       base: { x: 0, y: 0, scale: 1, rot: 0, dim: 1 }, color: [0, 204, 255], keys: [],
-      rawPaths: frames[0],
+      rawPaths: frames.find((pp) => pp.length),
     };
     if (frames.length > 1) { en.frames = frames; en.animFps = 0; en.name = (label || "ILDA") + " (" + frames.length + "f)"; }  // animFps 0 = stretch across the clip
     LZ.entries.push(en); select(en.id); renderAll();
@@ -152,9 +167,10 @@ function renderZones() {
   const box = $("zoneList"); box.innerHTML = "";
   LZ.zones.forEach((z) => {
     const d = document.createElement("div"); d.className = "item";
-    d.innerHTML = `<span class="dot" style="background:${rgb2hex(z.color)}"></span><b>${z.name}</b><small>${z.ip || "no DAC"}</small>`;
+    d.innerHTML = `<span class="dot" style="background:${rgb2hex(z.color)}"></span><b>${esc(z.name)}</b><small>${esc(z.ip || "no DAC")}</small>`;
     const del = document.createElement("button"); del.className = "sm"; del.textContent = "✕";
-    del.onclick = (ev) => { ev.stopPropagation(); if (LZ.zones.length <= 1) return toast("Keep at least one zone"); LZ.zones = LZ.zones.filter((x) => x !== z); renderAll(); };
+    del.onclick = (ev) => { ev.stopPropagation(); if (LZ.zones.length <= 1) return toast("Keep at least one zone"); LZ.zones = LZ.zones.filter((x) => x !== z);
+      LZ.entries.forEach((e) => { if (e.zone === z.id) e.zone = LZ.zones[0].id; }); renderAll(); };
     d.appendChild(del);
     d.onclick = () => editZone(z);
     box.appendChild(d);
@@ -171,7 +187,7 @@ function renderEntries() {
   LZ.entries.forEach((e) => {
     const d = document.createElement("div"); d.className = "item" + (e.id === UI.sel ? " sel" : "");
     const z = zoneById(e.zone);
-    d.innerHTML = `<span class="dot" style="background:${rgb2hex(e.color)}"></span><b>${e.name}</b><small>${z.name} · ${e.tStart}-${e.tEnd}s</small>`;
+    d.innerHTML = `<span class="dot" style="background:${rgb2hex(e.color)}"></span><b>${esc(e.name)}</b><small>${esc(z.name)} · ${e.tStart}-${e.tEnd}s</small>`;
     const en = document.createElement("input"); en.type = "checkbox"; en.checked = e.enabled !== false; en.title = "enabled";
     en.onclick = (ev) => { ev.stopPropagation(); e.enabled = en.checked; };
     const del = document.createElement("button"); del.className = "sm"; del.textContent = "✕";
@@ -188,16 +204,16 @@ function field(id, label, min, max, step, val) {
 function renderInsp() {
   const e = sel(), host = $("insp");
   if (!e) { host.innerHTML = '<h3>Entry</h3><div class="hint">Select an entry to edit its content, animation and effects.</div>'; return; }
-  const zoneOpts = LZ.zones.map((z) => `<option value="${z.id}" ${z.id === e.zone ? "selected" : ""}>${z.name}</option>`).join("");
+  const zoneOpts = LZ.zones.map((z) => `<option value="${z.id}" ${z.id === e.zone ? "selected" : ""}>${esc(z.name)}</option>`).join("");
   const fontOpts = FT.FONTS.map((f) => `<option ${f === e.font ? "selected" : ""}>${f}</option>`).join("");
   const effOpts = E.EFFECTS.map((f) => `<option ${f === e.effect ? "selected" : ""}>${f}</option>`).join("");
   let h = `<h3>Entry · ${e.type}</h3>`;
-  h += `<div class="row">Name <input type="text" id="iName" value="${e.name}"></div>`;
+  h += `<div class="row">Name <input type="text" id="iName" value="${esc(e.name)}"></div>`;
   h += `<div class="row">Zone <select id="iZone">${zoneOpts}</select></div>`;
   h += `<div class="row">Start <input type="number" id="iStart" value="${e.tStart}" min="0" max="600" step="0.1"> End <input type="number" id="iEnd" value="${e.tEnd}" min="0" max="600" step="0.1"></div>`;
   if (e.type === "text") {
     h += `<h3>Text</h3>`;
-    h += `<div class="row">Text <input type="text" id="iText" value="${(e.text || "").replace(/"/g, "&quot;")}"></div>`;
+    h += `<div class="row">Text <input type="text" id="iText" value="${esc(e.text || "")}"></div>`;
     h += `<div class="row">Font <select id="iFont">${fontOpts}</select></div>`;
     h += field("iSize", "Size", 0.1, 2, 0.05, e.size);
     h += field("iTrack", "Tracking", 0, 3, 0.1, e.tracking);
@@ -265,20 +281,34 @@ function wireInsp(e) {
   $("iAmp").oninput = () => { e.effAmp = +$("iAmp").value; sv("iAmp"); };
   $("iFreq").oninput = () => { e.effFreq = +$("iFreq").value; sv("iFreq"); };
   $("iSpeed").oninput = () => { e.effSpeed = +$("iSpeed").value; sv("iSpeed"); };
-  // transform editors -> update selected key, else base
-  const applyEdit = () => {
-    UI.edit.x = +$("iX").value; UI.edit.y = +$("iY").value; UI.edit.scale = +$("iScale").value;
-    UI.edit.rot = +$("iRot").value; UI.edit.dim = +$("iDim").value; UI.edit.color = hex2rgb($("iCol").value);
-    if (UI.selKey) UI.selKey.v = Object.assign({}, UI.edit);
-    else { e.base.x = UI.edit.x; e.base.y = UI.edit.y; e.base.scale = UI.edit.scale; e.base.rot = UI.edit.rot; e.base.dim = UI.edit.dim; e.color = UI.edit.color.slice(); }
+  // transform editors: static clips edit the base; animated clips edit (or add) the key at the playhead
+  const IDS = { x: "iX", y: "iY", scale: "iScale", rot: "iRot", dim: "iDim", color: "iCol" };
+  const applyEdit = (prop) => {
+    const val = prop === "color" ? hex2rgb($("iCol").value) : +$(IDS[prop]).value;
+    if (UI.selKey && Math.abs(UI.selKey.t - UI.t) > 0.05) UI.selKey = null;      // playhead moved away
+    if (!UI.selKey && e.keys.length) { UI.selKey = keyAt(e, UI.t); renderKeys(e); }
+    if (UI.selKey) UI.selKey.v[prop] = val;
+    else if (prop === "color") e.color = val; else e.base[prop] = val;
+    refreshEdit();
   };
-  ["iX", "iY", "iScale", "iRot", "iDim"].forEach((id) => $(id).oninput = () => { sv(id); applyEdit(); });
-  $("iCol").oninput = applyEdit;
+  ["x", "y", "scale", "rot", "dim"].forEach((k) => $(IDS[k]).oninput = () => { sv(IDS[k]); applyEdit(k); });
+  $("iCol").oninput = () => applyEdit("color");
   const swb = $("iSw"); SW.forEach(([c]) => { const d = document.createElement("div"); d.className = "sw"; d.style.background = c;
-    d.onclick = () => { $("iCol").value = c; applyEdit(); }; swb.appendChild(d); });
-  $("iKey").onclick = () => { applyEdit(); e.keys.push({ t: +UI.t.toFixed(3), v: Object.assign({}, UI.edit) }); UI.selKey = e.keys[e.keys.length - 1]; renderInsp(); };
-  $("iClearKeys").onclick = () => { e.keys = []; UI.selKey = null; renderInsp(); };
+    d.onclick = () => { $("iCol").value = c; applyEdit("color"); }; swb.appendChild(d); });
+  $("iKey").onclick = () => { refreshEdit(); UI.selKey = keyAt(e, UI.t); renderInsp(); };
+  $("iClearKeys").onclick = () => { e.keys = []; UI.selKey = null; refreshEdit(); renderInsp(); };
   renderKeys(e);
+}
+// the key at time t, made from the current look if there is none (never two at one instant)
+function keyAt(e, t) {
+  let k = e.keys.find((x) => Math.abs(x.t - t) <= 0.05);
+  if (!k) { k = { t: +t.toFixed(3), v: Object.assign({}, E.interpKeys(e, t)) }; e.keys.push(k); }
+  return k;
+}
+function syncSliders() {                    // follow the playhead without rebuilding the inspector
+  const ed = UI.edit; if (!ed || !$("iX")) return;
+  [["iX", ed.x, 2], ["iY", ed.y, 2], ["iScale", ed.scale, 2], ["iRot", ed.rot, 0], ["iDim", ed.dim, 2]].forEach(([id, v, n]) => {
+    if (document.activeElement === $(id)) return; $(id).value = +v.toFixed(n); $(id + "v").textContent = +v.toFixed(n); });
 }
 
 // ---------- preview ----------
@@ -314,7 +344,7 @@ function drawTimeline() {
   const r = tl.getBoundingClientRect(), d = devicePixelRatio || 1;
   tl.width = r.width * d; tl.height = r.height * d; tc.setTransform(d, 0, 0, d, 0, 0);
   const W = r.width, H = r.height; tc.clearRect(0, 0, W, H);
-  const padL = 4, padT = 4, laneH = 20, n = LZ.entries.length;
+  const padL = 4, padT = 4, n = LZ.entries.length, laneH = clamp((H - 18) / Math.max(1, n), 8, 20);
   const x4t = (t) => padL + t / LZ.dur * (W - padL * 2);
   // grid seconds
   tc.font = "10px IBM Plex Mono"; tc.textBaseline = "top";
@@ -323,7 +353,7 @@ function drawTimeline() {
     tc.fillStyle = "#4a5365"; tc.fillText(s + "s", x + 2, 1);
   }
   LZ.entries.forEach((e, i) => {
-    const y = padT + 12 + i * laneH; if (y > H - laneH) return;
+    const y = padT + 12 + i * laneH;
     const z = zoneById(e.zone), col = rgb2hex(z.color);
     const x0 = x4t(e.tStart), x1 = x4t(e.tEnd);
     tc.fillStyle = e.id === UI.sel ? col : col + "aa"; tc.globalAlpha = e.enabled !== false ? 1 : 0.35;
@@ -343,10 +373,10 @@ let _xportLast = 0, _xportPrevT = -1;
 function xbroadcast() { if (!XPORT) return; const now = performance.now(); if (now - _xportLast < 45) return; _xportLast = now;
   XPORT.postMessage({ src: "laser", t: UI.t, playing: UI.playing }); }
 if (XPORT) XPORT.onmessage = (e) => { const m = e.data; if (!m || m.src === "laser" || UI.playing) return;
-  UI.t = clamp(m.t, 0, LZ.dur); _xportPrevT = UI.t; refreshEdit(); };
+  UI.t = clamp(m.t, 0, LZ.dur); _xportPrevT = UI.t; refreshEdit(); syncSliders(); };
 
 function loop(now) {
-  if (UI.playing) { UI.t += (now - UI._last) / 1000; if (UI.t >= LZ.dur) UI.t = 0; refreshEdit(); }
+  if (UI.playing) { UI.t += (now - UI._last) / 1000; if (UI.t >= LZ.dur) UI.t = 0; refreshEdit(); syncSliders(); }
   UI._last = now;
   drawField(); drawTimeline();
   if (XPORT && (UI.playing || UI.t !== _xportPrevT)) { _xportPrevT = UI.t; xbroadcast(); }   // publish playhead
@@ -356,7 +386,7 @@ function loop(now) {
 // ---------- export / stream ----------
 async function exportIld() {
   const zid = $("expZone").value, frames = E.renderZoneFrames(LZ.entries, zid, LZ.dur, LZ.fps, { spacing: 0.014, blank: 4, dwell: 2, maxPoints: 3000 });
-  const name = ($("name").value || "lasershow").replace(/[^A-Za-z0-9 _.\-]/g, "") + "_" + zoneById(zid).name.replace(/\s+/g, "");
+  const name = ($("name").value || "lasershow").replace(/[\/\\:*?"<>|]/g, "").replace(/^[. ]+/, "") + "_" + zoneById(zid).name.replace(/[\s\/\\:*?"<>|]+/g, "");
   const pts = frames.map((f) => f.map((p) => ({ x: p.x, y: p.y, r: p.r | 0, g: p.g | 0, b: p.b | 0, blank: !!p.blank })));
   const j = await (await fetch("/api/export/ild-anim", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, frames: pts }) })).json();
   toast(j.ok ? `Exported ${j.frames} frames (${j.points} pts) → ${j.path}` : "Export failed: " + (j.error || ""), 6000);
@@ -400,7 +430,7 @@ async function saveToShow() {
   if (!data.fps) data.fps = LZ.fps;
   const r = await (await fetch("/api/sequence", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, data }) })).json();
-  toast(r.ok ? `Laser timeline saved into show “${name}”.\nOpen the Sequencer and press ▶ Play Show to run DMX + laser together.` : "Save failed", 6000);
+  toast(r.ok ? `Laser timeline saved into show “${name}”.\nOpen the Sequencer and press ▶ Play Show to run DMX + laser together.` : "Save failed: " + (r.error || ""), 6000);
 }
 async function loadFromShow() {
   const name = ($("name").value || "").trim();
@@ -433,7 +463,7 @@ function wire() {
   $("loadfromshow").onclick = loadFromShow;
   $("stream").onclick = streamDac;
   tl.addEventListener("click", (ev) => { const r = tl.getBoundingClientRect(); UI.t = clamp((ev.clientX - r.left - 4) / (r.width - 8) * LZ.dur, 0, LZ.dur); UI.selKey = null; refreshEdit(); if (sel()) renderInsp(); });
-  addEventListener("keydown", (ev) => { if (EMBED) return; if (ev.target.tagName === "INPUT") return; if (ev.code === "Space") { ev.preventDefault(); $("play").click(); } });
+  addEventListener("keydown", (ev) => { if (EMBED) return; if (/^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName)) return; if (ev.code === "Space") { ev.preventDefault(); $("play").click(); } });
   renderAll();
   if (EMBED) {                              // embedded in the Sequencer: host drives transport/length + supplies the data
     document.body.classList.add("embed");
@@ -441,7 +471,7 @@ function wire() {
     document.querySelectorAll(".top a.btn").forEach((a) => (a.style.display = "none"));
     ["savetoshow", "loadfromshow"].forEach((id) => { const el = $(id); if (el) el.style.display = "none"; });
     const logo = document.querySelector(".logo"); if (logo) logo.textContent = "◇ Laser";
-    try { parent.postMessage({ type: "wli_laser_ready" }, "*"); } catch (e) {}   // ask host for the show's laser data
+    try { parent.postMessage({ type: "wli_laser_ready" }, location.origin); } catch (e) {}   // ask host for the show's laser data
   } else { addText(); }                       // standalone page: seed a starter clip
   requestAnimationFrame((n) => { UI._last = n; loop(n); });
 }
