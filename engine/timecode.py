@@ -90,8 +90,9 @@ def ltc_decode(samples, sample_rate):
     if len(trans) < 4:
         return []
     gaps = [trans[i + 1] - trans[i] for i in range(len(trans) - 1)]
-    mn = min(g for g in gaps if g > 0)
-    thr = mn * 1.5                                   # > thr ≈ full cell ('0'); else half of a '1'
+    # half-cells are at least a quarter of all gaps, so the 10th percentile is one of them
+    # (the single shortest gap would let one click of noise wreck the threshold)
+    thr = sorted(gaps)[len(gaps) // 10] * 1.5        # > thr ≈ full cell ('0'); else half of a '1'
     # reconstruct bitstream
     bits = []
     i = 0
@@ -152,7 +153,7 @@ def mtc_quarter_bytes(h, m, s, f, fps_code=3):
 
 # ---- tiny WAV reader for the LTC-file decode endpoint ----
 def read_wav_mono(data):
-    """Minimal PCM WAV → (float samples, sample_rate). 16/8/32-bit int, takes channel 0."""
+    """Minimal PCM WAV → (float samples, sample_rate). 8/16/24/32-bit int, takes channel 0."""
     if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise ValueError("not a WAV file")
     pos = 12
@@ -175,6 +176,10 @@ def read_wav_mono(data):
                 step = ch
                 for i in range(0, len(body) - step + 1, step):
                     out.append((body[i] - 128) / 128.0)
+            elif bits == 24:
+                step = 3 * ch
+                for i in range(0, len(body) - step + 1, step):
+                    out.append(int.from_bytes(body[i:i + 3], "little", signed=True) / 8388608.0)
             elif bits == 32:
                 step = 4 * ch
                 for i in range(0, len(body) - step + 1, step):
@@ -241,6 +246,15 @@ if __name__ == "__main__":
            + b"data" + struct.pack("<I", len(pcm)) + pcm)
     sm, sr = read_wav_mono(wav)
     assert (2, 4, 6, 8) in ltc_decode(sm, sr), "WAV path failed"
+
+    # --- a noise click must not break decoding; 24-bit files read ---
+    noisy = ltc_encode_stream([(3, 2, 1, 9)] * 4, fps=25, sample_rate=48000)
+    noisy[2000] = -noisy[2000]
+    assert (3, 2, 1, 9) in ltc_decode(noisy, 48000), "one click broke LTC decoding"
+    w24 = b"".join(int(v * 8388607).to_bytes(3, "little", signed=True) for v in frames_samples)
+    hdr = b"RIFF" + struct.pack("<I", 36 + len(w24)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 48000, 144000, 3, 24)
+    s24, _ = read_wav_mono(hdr + b"data" + struct.pack("<I", len(w24)) + w24)
+    assert (2, 4, 6, 8) in ltc_decode(s24, 48000), "24-bit WAV failed"
 
     # --- generate→decode an LTC track (incrementing frames) ---
     w = generate_ltc_wav(1, 0, 0, 0, fps=25, sample_rate=48000, seconds=0.5)

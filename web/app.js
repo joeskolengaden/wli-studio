@@ -243,8 +243,12 @@ function sendUniverses(map) {
   const groups = {};
   for (const id in map) { const { c, universe, d } = map[id]; const key = c.proto + "|" + (c.ip || "");
     (groups[key] = groups[key] || { proto: c.proto, ip: c.ip || null, universes: [] }).universes.push({ u: universe, d }); }
-  return Promise.all(Object.values(groups).map((g) => postJSON("/api/dmx", g).catch(() => {})));
+  return Promise.all(Object.values(groups).map((g) => postJSON("/api/dmx", g).then((r) => r.json())
+    .then((j) => { if (j.error) liveError((g.ip || "multicast") + ": " + j.error); })
+    .catch(() => liveError("no answer from the WLI Studio server"))));
 }
+let _liveErrAt = 0;
+function liveError(msg) { if (performance.now() - _liveErrAt < 8000) return; _liveErrAt = performance.now(); toast("Output is not getting out — " + msg, 6000); }
 function sendLive(t) {
   UI.lastSend = performance.now();
   if (UI.showLive || _dmxQueued) return _dmxChain;       // the server drives DMX during Play Show
@@ -786,14 +790,16 @@ function decodeLTC(samples, sr) {               // biphase-mark LTC audio → [{
   for (let i = 1; i < samples.length; i++) { if ((samples[i] >= 0) !== (prev >= 0)) trans.push(i); prev = samples[i]; }
   if (trans.length < 4) return [];
   const gaps = []; for (let i = 0; i < trans.length - 1; i++) gaps.push(trans[i + 1] - trans[i]);
-  let mn = Infinity; for (const g of gaps) if (g > 0 && g < mn) mn = g;
-  const thr = mn * 1.5, bits = [];
+  // half-cells are at least a quarter of all gaps: the 10th percentile is one, and ignores noise clicks
+  const thr = gaps.slice().sort((a, b) => a - b)[Math.floor(gaps.length / 10)] * 1.5, bits = [];
   for (let i = 0; i < gaps.length;) { if (gaps[i] > thr) { bits.push(0); i++; } else { bits.push(1); i += 2; } }
   const frames = [];
   for (let j = 0; j + 16 <= bits.length;) { let sync = true;
     for (let k = 0; k < 16; k++) if (bits[j + k] !== LTC_SYNC[k]) { sync = false; break; }
     if (sync) { const start = j - 64; if (start >= 0) { const tc = parseLTC(bits.slice(start, start + 80)); if (tc) frames.push(tc); } j += 16; }
     else j++; }
+  const full = gaps.filter((g) => g > thr && g < thr * 2);      // averaged, so sample rounding cancels
+  if (frames.length && full.length) frames[frames.length - 1].rate = sr / (full.reduce((a, b) => a + b, 0) / full.length * 80);
   return frames;
 }
 const LTC = { on: false, ctx: null, node: null, stream: null, src: null, buf: [], fps: 30, offset: 0, last: null };
@@ -810,6 +816,7 @@ async function toggleLTC() {
       const cap = ctx.sampleRate; if (LTC.buf.length > cap) LTC.buf = LTC.buf.slice(-cap);
       const fr = decodeLTC(LTC.buf, ctx.sampleRate);
       if (fr.length) { const tc = fr[fr.length - 1]; LTC.last = tc;
+        LTC.fps = [24, 25, 29.97, 30].reduce((a, b) => (Math.abs(b - tc.rate) < Math.abs(a - tc.rate) ? b : a));
         const secs = tc.h * 3600 + tc.m * 60 + tc.s + tc.f / LTC.fps;
         chase(secs - LTC.offset);
         LTC.buf = LTC.buf.slice(-Math.floor(ctx.sampleRate / LTC.fps)); }

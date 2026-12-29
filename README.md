@@ -98,7 +98,7 @@ That's a full DMX-plus-laser show, programmed, saved and ready to play. The refe
 
 - **Add Prop** (left): pick from the fixture library — RGB Par, RGBW Par, 7-ch Par, Moving Heads, **DMX Laser (8ch)**, Generic (16ch). Click to drop it on the stage; drag to position.
 - **Import** your own fixtures from xLights `.xmodel` / `.qxf`, an xLights fixture library, or a whole xLights layout.
-- **Controllers** (left): add an sACN or Art-Net output with its IP and universe. Fixtures auto-patch to sequential DMX addresses.
+- **Controllers** (left): add an sACN or Art-Net output with its IP and universe. Each new fixture takes the first free DMX address (spilling into the next universe when one is full); fixtures already patched are never renumbered, and overlaps are flagged.
 - **Selected Prop** (right): change its controller, DMX address, base colour and dimmer.
 - **Groups** (right): select several fixtures → **Group from selected**, so you can sequence them together. "All", "All Pars", "All Heads", "All Lasers" groups are made for you automatically.
 
@@ -111,6 +111,15 @@ That's a full DMX-plus-laser show, programmed, saved and ready to play. The refe
 Each fixture or group becomes a **track**. Each track holds **layers** (which blend), and each layer holds **keyframes** — a saved fixture state (colour, dimmer, pan/tilt, motion, laser pattern) that interpolates over time.
 
 **Workflow:** pick a track → set a look → **Key** the playhead → move forward → change the look → Key again. The timeline tweens between keys. `Space` plays/stops.
+
+| Shortcut | Does |
+|---|---|
+| `Space` | play / stop |
+| `K` | key the selected layer at the playhead |
+| `⌘Z` / `Ctrl+Z` · `⇧⌘Z` / `Ctrl+Y` | undo · redo |
+| `⌘S` / `Ctrl+S` | save the sequence (or the show, on Patch & Layout) |
+
+**Layer blend modes:** *top* and *add* set the whole look of the fixture; *colour*, *move* and *fx* (dimmer + strobe) change only that one thing over the layers below — so a Chase can run on top of a colour.
 
 Preset effects come in **two tiers** (both built automatically from each fixture's capabilities):
 
@@ -130,6 +139,8 @@ Preset effects come in **two tiers** (both built automatically from each fixture
 | RGB | + **Rainbow** |
 | moving heads | + **Fan Out · Symmetry** |
 | strobe / flasher | + **Strobe All** |
+
+Strobe uses the fixture's strobe channel; fixtures without one are flashed by the dimmer.
 
 **3. ✨ Auto-Seq** — generate full per-fixture tracks from a text prompt and the loaded song, picking colours, motion and laser patterns appropriate to each fixture.
 
@@ -219,7 +230,7 @@ Shows, sequences, fixture profiles and exported `.fseq` / `.ild` files live in *
 
 ## Network note
 
-The interface is served on `127.0.0.1` only (never exposed to the network). Live DMX and laser data go out over your LAN — keep the computer on the same network as your FPP / DMX node / laser DAC, and allow the app through the firewall when first prompted.
+The interface is served on `127.0.0.1` only (never exposed to the network), and requests coming from other websites are refused. Live DMX and laser data go out over your LAN — keep the computer on the same network as your FPP / DMX node / laser DAC, and allow the app through the firewall when first prompted.
 
 ---
 
@@ -245,6 +256,9 @@ Work down this list:
 
 **The graphics laser doesn't play on Play Show.**
 A laser **zone only streams if it has an Ether Dream DAC IP** — click the zone in the ◇ Laser panel and enter the DAC's IP, and make sure the DAC is reachable on the network. Without an IP the laser still previews on screen but sends nothing. To play on other laser software instead, **Export .ild** and open it there.
+
+**Import xLights/FPP .fseq says the file is zstd-compressed.**
+xLights compresses `.fseq` files by default. WLI Studio can open them when it runs on **Python 3.14 or newer**, or when the `zstd` command or the `zstandard` package is installed. Otherwise, set xLights **Preferences → Sequences → FSEQ version** to **V2 Uncompressed** and render again.
 
 **"+ Image" (laser art tracing) does nothing.**
 Image tracing uses the d3 library loaded from the internet; if you're **offline** it's unavailable. **Text, SVG and ILDA import still work fully offline** — use those, or connect to the internet once to trace a raster image.

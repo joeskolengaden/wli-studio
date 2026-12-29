@@ -2,6 +2,7 @@
 this only runs when the user picks the Claude engine and provides a key."""
 import json
 import os
+import urllib.error
 import urllib.request
 
 SCHEMA = ('Return ONLY JSON, no prose: {"tracks":[{"target":{"type":"group"|"prop","ref":"<fixture or group name>"},'
@@ -59,5 +60,11 @@ def generate(prompt, bpm, dur, fixtures, key=""):
             if tr.get("target") and keys:
                 out.append({"target": tr["target"], "keys": keys})
         return {"ok": True, "tracks": out} if out else {"error": "Claude returned no usable tracks"}
+    except urllib.error.HTTPError as e:              # the API explains itself in the body
+        try:
+            msg = json.load(e)["error"]["message"]
+        except Exception:  # noqa: BLE001
+            msg = str(e)
+        return {"error": "Claude error: " + msg}
     except Exception as e:  # noqa: BLE001
         return {"error": "Claude error: " + str(e)}
