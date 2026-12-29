@@ -10,10 +10,11 @@ Serves the web UI and provides output endpoints:
   GET  /api/project?name=     load a project
   POST /api/project           save {name, data}
 
-Binds to 127.0.0.1 only. Run:  python3 server.py  [port]
+Binds to 127.0.0.1 only, and refuses requests from other websites. Run:  python3 server.py  [port]
 """
 import json
 import os
+import signal
 import sys
 import re
 import threading
@@ -56,8 +57,13 @@ class DacManager:
         self.stop_evt = None
         self.status = {}
         self.ip = None
+        self.lock = threading.RLock()
 
     def start(self, ip, frames, fps, pps, port=7765):
+        with self.lock:
+            return self._start(ip, frames, fps, pps, port)
+
+    def _start(self, ip, frames, fps, pps, port):
         from engine.etherdream import stream_frames
         self.stop()                                   # end any prior session
         self.stop_evt = threading.Event()
@@ -93,7 +99,22 @@ _show = ShowPlayer()                       # unified DMX+laser time-locked playb
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
         ".svg": "image/svg+xml", ".ico": "image/x-icon"}
-SAFE = re.compile(r"^[A-Za-z0-9 _.\-]+$")
+# any language and punctuation is fine in a show name; only path/reserved characters are not
+SAFE = re.compile(r'^(?![. ])[^/\\:*?"<>|\x00-\x1f]{1,100}$')
+MAX_BODY = 256 * 1024 * 1024
+
+
+def read_json(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_json(path, data):
+    """Write then rename, so a crash mid-save never leaves a truncated show."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
 
 
 class H(BaseHTTPRequestHandler):
@@ -108,16 +129,37 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(body)
 
     def _body(self):
         n = int(self.headers.get("Content-Length", 0))
+        if not 0 <= n <= MAX_BODY:
+            raise ValueError("request too large")
         return json.loads(self.rfile.read(n) or b"{}")
+
+    def _local(self):
+        """Only this computer's own pages may talk to us. Without this, any website open in
+        the browser could drive the lights or read saved shows (CSRF / DNS rebinding)."""
+        port = self.server.server_address[1]
+        hosts = {f"{h}:{port}" for h in ("127.0.0.1", "localhost", "[::1]")}
+        origin = self.headers.get("Origin")
+        return (self.headers.get("Host", "") in hosts
+                and (origin is None or origin in {"http://" + h for h in hosts}))
 
     # ---- routing ----
     def do_GET(self):
+        if not self._local():
+            return self._send(403, {"error": "forbidden"})
+        try:
+            return self._get()
+        except Exception as e:  # noqa: BLE001
+            return self._send(500, {"error": str(e)})
+
+    def _get(self):
         p = self.path.split("?", 1)[0]
         if p == "/" or p == "":
             return self._file("index.html")
@@ -126,8 +168,7 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/profiles":
             return self._profiles()
         if p == "/api/projects":
-            names = sorted(f[:-5] for f in os.listdir(PROJECTS) if f.endswith(".json"))
-            return self._send(200, {"projects": names})
+            return self._send(200, {"projects": self._names(PROJECTS)})
         if p == "/api/shows":
             return self._send(200, {"shows": self._names(SHOWS)})
         if p == "/api/sequences":
@@ -137,19 +178,13 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/sequence":
             return self._load_json(SEQS, self._q("name"))
         if p == "/api/project":
-            from urllib.parse import parse_qs, urlparse
-            q = parse_qs(urlparse(self.path).query)
-            name = (q.get("name") or [""])[0]
-            if not SAFE.match(name):
-                return self._send(400, {"error": "bad name"})
-            fp = os.path.join(PROJECTS, name + ".json")
-            if not os.path.exists(fp):
-                return self._send(404, {"error": "not found"})
-            return self._send(200, {"name": name, "data": json.load(open(fp))})
+            return self._load_json(PROJECTS, self._q("name"))
         # static
         return self._file(p.lstrip("/"))
 
     def do_POST(self):
+        if not self._local():
+            return self._send(403, {"error": "forbidden"})
         p = self.path.split("?", 1)[0]
         try:
             if p == "/api/dmx":
@@ -208,9 +243,6 @@ class H(BaseHTTPRequestHandler):
             return self._send(500, {"error": str(e)})
         self._send(404, {"error": "no route"})
 
-    def do_OPTIONS(self):
-        self._send(200, {})
-
     # ---- handlers ----
     def _dmx(self, b):
         proto = b.get("proto", "sacn")
@@ -227,16 +259,18 @@ class H(BaseHTTPRequestHandler):
     def _fseq(self, b):
         cc = int(b["channel_count"])
         step = int(b.get("step_ms", 50))
+        if not (0 < cc <= 2_000_000 and 0 < step <= 255 and b.get("frames")):
+            return self._send(400, {"error": "need frames, 1+ channels and a 1-255 ms step"})
         frames = [bytes(max(0, min(255, int(x))) for x in fr) for fr in b["frames"]]
         name = b.get("name", "laserdmx")
-        name = name if SAFE.match(name) else "laserdmx"
+        name = name if SAFE.match(str(name)) else "laserdmx"
         path = os.path.join(PROJECTS, name + ".fseq")
         info = write_fseq(path, frames, cc, step)
         return self._send(200, {"ok": True, **info})
 
     def _ild(self, b):
         name = b.get("name", "laserart")
-        name = name if SAFE.match(name) else "laserart"
+        name = name if SAFE.match(str(name)) else "laserart"
         pts = b.get("points", [])
         path = os.path.join(PROJECTS, name + ".ild")
         info = write_ild(path, pts, name=name[:8].upper())
@@ -245,7 +279,7 @@ class H(BaseHTTPRequestHandler):
     def _ild_anim(self, b):
         from engine.ildawriter import write_ild_anim
         name = b.get("name", "lasertl")
-        name = name if SAFE.match(name) else "lasertl"
+        name = name if SAFE.match(str(name)) else "lasertl"
         frames = b.get("frames", [])
         path = os.path.join(PROJECTS, name + ".ild")
         info = write_ild_anim(path, frames, name=name[:8].upper())
@@ -264,7 +298,7 @@ class H(BaseHTTPRequestHandler):
     def _export_xlights(self, b):
         show = b.get("show") or {}
         name = b.get("name", "show")
-        name = name if SAFE.match(name) else "show"
+        name = name if SAFE.match(str(name)) else "show"
         outdir = os.path.join(PROJECTS, name + "-xlights")
         os.makedirs(outdir, exist_ok=True)
         rgb = xlx.export_rgbeffects(show)
@@ -273,8 +307,13 @@ class H(BaseHTTPRequestHandler):
         models = os.path.join(outdir, "models")
         os.makedirs(models, exist_ok=True)
         xmodels = []
+        used = set()
         for p in show.get("props", []):
-            fn = (re.sub(r"[^A-Za-z0-9_-]+", "_", p.get("name", "fixture")) or "fixture") + ".xmodel"
+            stem = re.sub(r"[^\w-]+", "_", p.get("name", "fixture")) or "fixture"
+            fn, n = stem + ".xmodel", 2
+            while fn.lower() in used:
+                fn, n = f"{stem}_{n}.xmodel", n + 1
+            used.add(fn.lower())
             with open(os.path.join(models, fn), "w", encoding="utf-8") as f:
                 f.write(xlx.export_xmodel(p))
             xmodels.append("models/" + fn)
@@ -296,8 +335,6 @@ class H(BaseHTTPRequestHandler):
         props = b.get("props") or []
         if b.get("b64"):
             data = base64.b64decode(b["b64"])
-        elif b.get("path"):
-            data = open(b["path"], "rb").read()
         else:
             return self._send(400, {"error": "no fseq data"})
         rd = xlx.read_fseq(data)
@@ -311,19 +348,19 @@ class H(BaseHTTPRequestHandler):
     def _save(self, b):
         name = b.get("name", "")
         if not SAFE.match(name):
-            return self._send(400, {"error": "bad name"})
-        json.dump(b.get("data", {}), open(os.path.join(PROJECTS, name + ".json"), "w"))
+            return self._send(400, {"error": 'name cannot start with a dot or contain / \\ : * ? " < > |'})
+        write_json(os.path.join(PROJECTS, name + ".json"), b.get("data", {}))
         return self._send(200, {"ok": True, "name": name})
 
     # ---- fixture library (base + imported) ----
     def _profiles(self):
-        base = json.load(open(os.path.join(HERE, "profiles.json")))
+        base = read_json(os.path.join(HERE, "profiles.json"))
         keys = {fx["key"] for fx in base["fixtures"]}
         for f in sorted(os.listdir(FIXLIB)):
             if not f.endswith(".json"):
                 continue
             try:
-                fx = json.load(open(os.path.join(FIXLIB, f)))
+                fx = read_json(os.path.join(FIXLIB, f))
             except (ValueError, OSError):
                 continue
             if fx.get("key") and fx["key"] not in keys:
@@ -338,7 +375,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(400, {"error": "parse failed: " + str(e)})
         if not prof:
             return self._send(400, {"error": "unknown kind"})
-        json.dump(prof, open(os.path.join(FIXLIB, prof["key"] + ".json"), "w"))
+        write_json(os.path.join(FIXLIB, prof["key"] + ".json"), prof)
         return self._send(200, {"ok": True, "profile": prof})
 
     def _laser_stream(self, b):
@@ -377,9 +414,10 @@ class H(BaseHTTPRequestHandler):
         lasers = b.get("lasers") or None
         if not dmx_frames and not laser and not lasers:
             return self._send(400, {"error": "nothing to play — provide dmx_frames and/or laser(s)"})
+        _dac.stop()                                   # a DAC accepts one connection at a time
         st = _show.start(dur=float(b.get("dur", 30)), fps=float(b.get("fps", 30)),
                          dmx_frames=dmx_frames, dmx_out=b.get("dmx_out") or {"proto": "sacn"},
-                         laser=laser, lasers=lasers)
+                         laser=laser, lasers=lasers, start_at=float(b.get("start_at", 0)))
         return self._send(200, {"ok": not st.get("error"), **st})
 
     def _tc_decode(self, b):
@@ -393,9 +431,10 @@ class H(BaseHTTPRequestHandler):
         from engine.timecode import generate_ltc_wav
         wav = generate_ltc_wav(int(b.get("h", 0)), int(b.get("m", 0)), int(b.get("s", 0)), int(b.get("f", 0)),
                                float(b.get("fps", 25)), int(b.get("sample_rate", 48000)), float(b.get("seconds", 1)))
-        name = b.get("name", "ltc"); name = name if SAFE.match(name) else "ltc"
+        name = b.get("name", "ltc"); name = name if SAFE.match(str(name)) else "ltc"
         if b.get("save"):
-            open(os.path.join(PROJECTS, name + ".wav"), "wb").write(wav)
+            with open(os.path.join(PROJECTS, name + ".wav"), "wb") as f:
+                f.write(wav)
         return self._send(200, {"ok": True, "b64": base64.b64encode(wav).decode(), "bytes": len(wav)})
 
     def _ai(self, b):
@@ -418,7 +457,7 @@ class H(BaseHTTPRequestHandler):
                 continue
             try:
                 prof = parse_xmodel(open(os.path.join(d, fn), encoding="utf-8", errors="ignore").read())
-                json.dump(prof, open(os.path.join(FIXLIB, prof["key"] + ".json"), "w"))
+                write_json(os.path.join(FIXLIB, prof["key"] + ".json"), prof)
                 cnt += 1
                 if len(names) < 8:
                     names.append(prof["name"])
@@ -441,21 +480,18 @@ class H(BaseHTTPRequestHandler):
         fp = os.path.join(d, name + ".json")
         if not os.path.exists(fp):
             return self._send(404, {"error": "not found"})
-        return self._send(200, {"name": name, "data": json.load(open(fp))})
+        return self._send(200, {"name": name, "data": read_json(fp)})
 
     def _store(self, d, b):
         name = b.get("name", "")
         if not SAFE.match(name):
-            return self._send(400, {"error": "bad name"})
-        json.dump(b.get("data", {}), open(os.path.join(d, name + ".json"), "w"))
+            return self._send(400, {"error": 'name cannot start with a dot or contain / \\ : * ? " < > |'})
+        write_json(os.path.join(d, name + ".json"), b.get("data", {}))
         return self._send(200, {"ok": True, "name": name})
 
     def _file(self, rel):
-        base = WEB
-        full = os.path.normpath(os.path.join(base, rel))
-        if rel.startswith("../"):
-            full = os.path.normpath(os.path.join(HERE, rel[3:]))
-        if not full.startswith(HERE) or not os.path.isfile(full):
+        full = os.path.normpath(os.path.join(WEB, rel))
+        if not full.startswith(os.path.normpath(WEB) + os.sep) or not os.path.isfile(full):
             return self._send(404, {"error": "not found", "path": rel})
         ext = os.path.splitext(full)[1]
         with open(full, "rb") as f:
@@ -467,6 +503,8 @@ def _free_port(start):
     import socket as sk
     for p in range(start, start + 50):
         s = sk.socket(sk.AF_INET, sk.SOCK_STREAM)
+        if os.name != "nt":      # match the server, so a just-closed port is not skipped
+            s.setsockopt(sk.SOL_SOCKET, sk.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", p)); s.close(); return p
         except OSError:
@@ -482,14 +520,21 @@ def main():
     port = _free_port(want)
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)
     url = f"http://127.0.0.1:{port}"
-    print(f"WLI Studio → {url}  (Ctrl-C to stop)")
+    print(f"WLI Studio -> {url}  (Ctrl-C to stop)", flush=True)
     if do_open:
         import webbrowser
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    def on_term(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, on_term)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        srv.shutdown()
+        pass
+    finally:                     # never leave lasers streaming or fixtures lit behind us
+        _dac.stop()
+        _show.stop()
+        srv.server_close()
 
 
 if __name__ == "__main__":

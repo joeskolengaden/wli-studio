@@ -38,13 +38,17 @@ def generate(prompt, bpm, dur, fixtures, key=""):
     user = (f"BPM {bpm}, duration {dur}s. Fixtures (name + capabilities): {json.dumps(fixtures)}. "
             f"Creative brief: {prompt or 'an energetic musical look'}. Design a sequence that uses each fixture's "
             f"capabilities, with keyframes about every 1-2 beats across the full duration. " + SCHEMA)
-    body = json.dumps({"model": os.environ.get("LDS_MODEL", "claude-sonnet-5"), "max_tokens": 6000,
+    body = json.dumps({"model": os.environ.get("LDS_MODEL", "claude-sonnet-5"), "max_tokens": 16000,
                        "messages": [{"role": "user", "content": user}]}).encode()
     req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body,
                                  headers={"content-type": "application/json", "x-api-key": key,
                                           "anthropic-version": "2023-06-01"})
     try:
-        r = json.load(urllib.request.urlopen(req, timeout=90))
+        r = json.load(urllib.request.urlopen(req, timeout=300))
+        if r.get("stop_reason") == "refusal":
+            return {"error": "Claude declined this request — try rewording the brief"}
+        if r.get("stop_reason") == "max_tokens":
+            return {"error": "Claude's answer was cut off — use a shorter sequence or fewer fixtures"}
         txt = "".join(b.get("text", "") for b in r.get("content", []) if b.get("type") == "text")
         data = json.loads(txt[txt.find("{"): txt.rfind("}") + 1])
         out = []

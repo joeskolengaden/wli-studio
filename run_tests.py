@@ -7,12 +7,15 @@ Runs every engine module's self-test, then boots the real server on a free port
 and smoke-tests the key HTTP endpoints (presets, AI offline, timecode LTC round-trip,
 fixture import). Exit code 0 only if everything passes.
 """
+import http.client
 import json
 import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -70,7 +73,9 @@ def post(url, obj):
 def run_api_tests():
     print("server API smoke test")
     port = free_port()
-    proc = subprocess.Popen([sys.executable, "server.py", str(port)], cwd=ROOT,
+    home = tempfile.TemporaryDirectory()                  # never touch the user's saved shows
+    env = dict(os.environ, HOME=home.name, USERPROFILE=home.name)
+    proc = subprocess.Popen([sys.executable, "server.py", str(port)], cwd=ROOT, env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     base = f"http://127.0.0.1:{port}"
     try:
@@ -123,18 +128,34 @@ def run_api_tests():
                    "<Channel Name='Blue'><Colour>Blue</Colour></Channel></FixtureDefinition>")
             j = post(base + "/api/import", {"kind": "qxf", "content": qxf})
             ok("POST /api/import (.qxf)") if (j.get("ok") or j.get("profile") or j.get("name")) else bad(".qxf import", str(j)[:80])
-            # clean up the test fixture so it doesn't clutter the real Add-prop palette
-            try:
-                key = (j.get("profile") or {}).get("key")
-                home = os.path.expanduser("~/Documents/WLI Studio/fixtures")
-                if key and os.path.exists(os.path.join(home, key + ".json")):
-                    os.remove(os.path.join(home, key + ".json"))
-            except Exception: pass
         except Exception as e: bad(".qxf import", str(e)[:80])
+
+        # names in any language save and load back
+        try:
+            nm = "Joe's Xmas! \u0d15\u0d4d\u0d30\u0d3f\u0d38\u0d4d (v2)"
+            post(base + "/api/sequence", {"name": nm, "data": {"bpm": 99}})
+            got = json.loads(urllib.request.urlopen(base + "/api/sequence?name=" + urllib.parse.quote(nm), timeout=5).read())
+            ok("save/load any show name") if got["data"]["bpm"] == 99 else bad("save/load name", str(got)[:80])
+        except Exception as e: bad("save/load name", str(e)[:80])
+
+        # other websites and path tricks are refused
+        def status(path, headers=None, body=None):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c.request("POST" if body is not None else "GET", path, body=body, headers=headers or {})
+            code = c.getresponse().status; c.close()
+            return code
+        try:
+            got = [status("/api/sequences", {"Origin": "https://evil.example"}),
+                   status("/api/dmx", {"Origin": "https://evil.example"}, "{}"),
+                   status("/api/sequences", {"Host": "evil.example"}),
+                   status("/../server.py"), status("/api/sequence?name=..%2F..%2Fx")]
+            ok("cross-site and traversal requests refused") if got == [403, 403, 403, 404, 400] else bad("security", str(got))
+        except Exception as e: bad("security", str(e)[:80])
     finally:
         proc.terminate()
         try: proc.wait(timeout=5)
         except Exception: proc.kill()
+        home.cleanup()
 
 
 if __name__ == "__main__":
