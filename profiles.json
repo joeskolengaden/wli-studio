@@ -1,0 +1,132 @@
+{
+  "fixtures": [
+    {
+      "key": "par_rgb", "name": "RGB Par", "cat": "par",
+      "caps": {"rgb": true},
+      "channels": [
+        {"name": "Red", "role": "red", "default": 0},
+        {"name": "Green", "role": "green", "default": 0},
+        {"name": "Blue", "role": "blue", "default": 0}
+      ]
+    },
+    {
+      "key": "par_rgbw", "name": "RGBW Par", "cat": "par",
+      "caps": {"rgb": true},
+      "channels": [
+        {"name": "Red", "role": "red", "default": 0},
+        {"name": "Green", "role": "green", "default": 0},
+        {"name": "Blue", "role": "blue", "default": 0},
+        {"name": "White", "role": "white", "default": 0}
+      ]
+    },
+    {
+      "key": "par_d_rgbw", "name": "Par · Dimmer+RGBW+Strobe (7ch)", "cat": "par",
+      "caps": {"rgb": true, "dimmer": true},
+      "channels": [
+        {"name": "Dimmer", "role": "dimmer", "default": 255},
+        {"name": "Red", "role": "red", "default": 0},
+        {"name": "Green", "role": "green", "default": 0},
+        {"name": "Blue", "role": "blue", "default": 0},
+        {"name": "White", "role": "white", "default": 0},
+        {"name": "Strobe", "role": "strobe", "default": 0},
+        {"name": "Speed", "role": "speed", "default": 0}
+      ]
+    },
+    {
+      "key": "wash_head", "name": "Moving Head · RGBW Wash (11ch)", "cat": "head",
+      "caps": {"rgb": true, "moves": true, "dimmer": true, "beam": true},
+      "channels": [
+        {"name": "Pan", "role": "pan", "default": 128},
+        {"name": "Pan Fine", "role": "pan_fine", "default": 0},
+        {"name": "Tilt", "role": "tilt", "default": 128},
+        {"name": "Tilt Fine", "role": "tilt_fine", "default": 0},
+        {"name": "Dimmer", "role": "dimmer", "default": 255},
+        {"name": "Red", "role": "red", "default": 0},
+        {"name": "Green", "role": "green", "default": 0},
+        {"name": "Blue", "role": "blue", "default": 0},
+        {"name": "White", "role": "white", "default": 0},
+        {"name": "Shutter", "role": "shutter", "default": 255},
+        {"name": "Speed", "role": "speed", "default": 0}
+      ]
+    },
+    {
+      "key": "spot_head", "name": "Moving Head · Spot Wheel+Gobo (9ch)", "cat": "head",
+      "caps": {"moves": true, "dimmer": true, "beam": true, "wheel": true},
+      "channels": [
+        {"name": "Pan", "role": "pan", "default": 128},
+        {"name": "Pan Fine", "role": "pan_fine", "default": 0},
+        {"name": "Tilt", "role": "tilt", "default": 128},
+        {"name": "Tilt Fine", "role": "tilt_fine", "default": 0},
+        {"name": "Color Wheel", "role": "color_wheel", "default": 0},
+        {"name": "Gobo", "role": "gobo", "default": 0},
+        {"name": "Dimmer", "role": "dimmer", "default": 255},
+        {"name": "Shutter", "role": "shutter", "default": 255},
+        {"name": "Speed", "role": "speed", "default": 0}
+      ]
+    },
+    {
+      "key": "laser_dmx", "name": "DMX Laser (8ch)", "cat": "laser",
+      "caps": {"laser": true},
+      "channels": [
+        {"name": "Mode", "role": "laser_mode", "default": 90},
+        {"name": "Pattern", "role": "laser_pattern", "default": 0},
+        {"name": "Rotate", "role": "laser_rot", "default": 0},
+        {"name": "X Pos", "role": "laser_x", "default": 128},
+        {"name": "Y Pos", "role": "laser_y", "default": 128},
+        {"name": "Zoom", "role": "laser_zoom", "default": 128},
+        {"name": "Color", "role": "laser_color", "default": 0},
+        {"name": "Scan Speed", "role": "laser_scan", "default": 200}
+      ]
+    },
+    {
+      "key": "generic16", "name": "Generic (16ch)", "cat": "other",
+      "caps": {},
+      "channels": [
+        {"name": "Ch 1", "role": "custom", "default": 0},
+        {"name": "Ch 2", "role": "custom", "default": 0},
+        {"name": "Ch 3", "role": "custom", "default": 0},
+        {"name": "Ch 4", "role": "custom", "default": 0},
+        {"name": "Ch 5", "role": "custom", "default": 0},
+        {"name": "Ch 6", "role": "custom", "default": 0},
+        {"name": "Ch 7", "role": "custom", "default": 0},
+        {"name": "Ch 8", "role": "custom", "default": 0},
+        {"name": "Ch 9", "role": "custom", "default": 0},
+        {"name": "Ch 10", "role": "custom", "default": 0},
+        {"name": "Ch 11", "role": "custom", "default": 0},
+        {"name": "Ch 12", "role": "custom", "default": 0},
+        {"name": "Ch 13", "role": "custom", "default": 0},
+        {"name": "Ch 14", "role": "custom", "default": 0},
+        {"name": "Ch 15", "role": "custom", "default": 0},
+        {"name": "Ch 16", "role": "custom", "default": 0}
+      ]
+    }
+  ],
+  "colorPresets": [
+    {"name": "Red", "rgb": [255, 0, 0]},
+    {"name": "Green", "rgb": [0, 255, 0]},
+    {"name": "Blue", "rgb": [0, 0, 255]},
+    {"name": "Cyan", "rgb": [0, 255, 255]},
+    {"name": "Magenta", "rgb": [255, 0, 255]},
+    {"name": "Yellow", "rgb": [255, 255, 0]},
+    {"name": "White", "rgb": [255, 255, 255]},
+    {"name": "Amber", "rgb": [255, 120, 0]},
+    {"name": "Off", "rgb": [0, 0, 0]}
+  ],
+  "positionPresets": [
+    {"name": "Center", "pan": 0.5, "tilt": 0.5},
+    {"name": "Left", "pan": 0.25, "tilt": 0.5},
+    {"name": "Right", "pan": 0.75, "tilt": 0.5},
+    {"name": "Up", "pan": 0.5, "tilt": 0.75},
+    {"name": "Down", "pan": 0.5, "tilt": 0.3},
+    {"name": "Audience", "pan": 0.5, "tilt": 0.85}
+  ],
+  "movePatterns": ["Circle", "Figure 8", "Sweep", "Fan Out"],
+  "laserPatterns": [
+    {"name": "Tunnel", "pattern": 10, "color": 0},
+    {"name": "Fan Lines", "pattern": 40, "color": 32},
+    {"name": "Grid", "pattern": 80, "color": 64},
+    {"name": "Wave", "pattern": 120, "color": 96},
+    {"name": "Spiral", "pattern": 160, "color": 128},
+    {"name": "Dots", "pattern": 200, "color": 160}
+  ]
+}

@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<title>WLI Studio</title>
+<style>
+:root{
+  --bg:#0e1015;--panel:#161922;--panel2:#1c212c;--line:#2a303c;--ink:#e7eaf0;--soft:#9aa3b2;
+  --accent:#f0a84a;--accent2:#4fd0e0;--good:#5dd08a;--bad:#ff6b6e;
+  --disp:"Archivo","Segoe UI",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,monospace;
+  --body:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:14px;overflow:hidden}
+button,select,input{font-family:inherit;font-size:13px;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:6px 9px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}
+button.pri{background:var(--accent);color:#161922;border-color:var(--accent);font-weight:600}
+button.on{background:var(--good);color:#06130c;border-color:var(--good);font-weight:600}
+button.sm{padding:4px 7px;font-size:12px}
+input[type=number]{width:62px}input[type=text]{width:120px}
+a.lk{color:#161922;background:var(--accent2);border:1px solid var(--accent2);border-radius:7px;padding:6px 9px;text-decoration:none;font-weight:600}
+.mono{font-family:var(--mono)}
+.app{display:grid;grid-template-rows:auto auto 1fr;height:100vh}
+/* top bar */
+.top{display:flex;align-items:center;gap:9px;padding:8px 13px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.logo{font-family:var(--disp);font-weight:800;font-size:15px}.logo b{color:var(--accent)}
+.sp{flex:1}.sep{width:1px;height:20px;background:var(--line);margin:0 3px}
+.top label{color:var(--soft);font-size:12px;display:flex;align-items:center;gap:4px}
+.pill{font-family:var(--mono);font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--soft)}
+#status.live{color:var(--good);border-color:var(--good)}
+/* tab bar */
+.tabs{display:flex;gap:2px;padding:0 13px;background:var(--panel);border-bottom:1px solid var(--line)}
+.tabs button{background:none;border:none;border-bottom:2px solid transparent;border-radius:0;padding:10px 16px;color:var(--soft);font-family:var(--disp);font-weight:600;font-size:13px}
+.tabs button.active{color:var(--accent);border-bottom-color:var(--accent)}
+.tabs .sp{flex:1}.tabs a.lk{align-self:center;margin:4px 0}
+/* panes */
+.pane{min-height:0;overflow:hidden}
+.pane[hidden]{display:none}
+.cols{display:grid;height:100%;min-height:0}
+.patchcols{grid-template-columns:216px 1fr 266px}
+.seqcols{grid-template-columns:200px 1fr 250px}
+.col{overflow-y:auto;padding:12px;min-height:0}
+.col.l{border-right:1px solid var(--line);background:var(--panel)}
+.col.r{border-left:1px solid var(--line);background:var(--panel)}
+.center{display:flex;flex-direction:column;min-width:0;min-height:0}
+h3{font-family:var(--disp);font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--soft);margin:14px 0 7px}
+h3:first-child{margin-top:2px}
+.addbtn{display:block;width:100%;text-align:left;margin:3px 0;background:var(--panel2);border:1px solid var(--line)}
+.addbtn:hover{border-color:var(--accent);color:var(--accent)}
+.addbtn small{display:block;color:var(--soft);font-size:11px;font-family:var(--mono)}
+.addbtn.sel{border-color:var(--accent)}
+.empty{color:var(--soft);font-size:12px;font-style:italic;padding:8px 2px}
+.stagewrap{flex:1;position:relative;min-height:0;background:radial-gradient(130% 90% at 50% 0%,#11151d,#0b0d12 70%)}
+#stage{position:absolute;inset:0;width:100%;height:100%}
+.hint{position:absolute;left:12px;bottom:9px;color:var(--soft);font-size:11px;font-family:var(--mono);pointer-events:none}
+.swatches{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+.sw{height:24px;border-radius:5px;border:1px solid rgba(255,255,255,.14);cursor:pointer}.sw:hover{outline:2px solid var(--accent)}
+.prow{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin:4px 0}.prow button{padding:6px 3px;font-size:12px}
+.field{display:flex;justify-content:space-between;align-items:center;margin:6px 0;color:var(--soft);font-size:12px;gap:6px}
+.field input[type=range]{width:110px}
+.chanbars{display:flex;flex-direction:column;gap:3px;margin-top:6px}
+.cb{display:grid;grid-template-columns:80px 1fr 32px;gap:5px;align-items:center;font-size:11px;font-family:var(--mono)}
+.cb .bar{height:8px;background:var(--panel2);border-radius:4px;overflow:hidden}.cb .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent2),var(--accent))}
+.item{display:flex;align-items:center;gap:6px;margin:3px 0;font-size:12px}
+.item .tag{font-family:var(--mono);font-size:10px;color:var(--soft)}
+.chip{display:inline-block;font-size:10px;font-family:var(--mono);padding:1px 6px;border:1px solid var(--line);border-radius:999px;color:var(--soft);margin:2px 3px 0 0;cursor:pointer}
+.chip.on{color:var(--accent);border-color:var(--accent)}
+/* sequencer */
+.tbar{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap;background:var(--panel)}
+.tbar .t{font-family:var(--mono);font-size:14px;color:var(--accent);min-width:120px}
+.presetbar{display:flex;gap:14px;padding:7px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap;align-items:flex-start;background:var(--panel)}
+.presetbar .grp{display:flex;flex-direction:column;gap:3px}
+.presetbar .lbl{font-size:10px;color:var(--soft);font-family:var(--mono)}
+.presetbar .swatches{grid-template-columns:repeat(9,18px)}
+.presetbar .sw{width:18px;height:18px}
+#timeline{flex:1;width:100%;display:block;background:#0c0e13}
+.layer{display:flex;align-items:center;gap:5px;font-size:12px;margin:3px 0;padding:4px 6px;border:1px solid var(--line);border-radius:7px;background:var(--panel2)}
+.layer.sel{border-color:var(--accent)}
+.layer .nm{flex:1;cursor:pointer}
+.layer button{padding:2px 6px;font-size:11px}
+.kbd{font-family:var(--mono);font-size:11px;color:var(--soft)}
+@media(max-width:900px){.patchcols,.seqcols{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- top bar: show + output -->
+  <div class="top">
+    <div class="logo"><b>WLI</b> Studio</div>
+    <span class="sep"></span>
+    <label>Show <input type="text" id="showName" value="untitled" style="width:120px"></label>
+    <button id="newShow" class="sm">New</button>
+    <button id="saveShow" class="sm pri">Save show</button>
+    <select id="loadShow" class="sm"><option value="">Load show…</option></select>
+    <div class="sp"></div>
+    <label>Out <select id="proto"><option value="sacn">sACN</option><option value="artnet">Art-Net</option></select></label>
+    <label>IP <input type="text" id="ip" placeholder="multicast" style="width:104px"></label>
+    <button id="live">● Go Live</button>
+    <button id="showplay" title="Play DMX + laser together, time-locked, to the hardware">▶ Play Show</button>
+    <span id="status" class="pill">idle</span>
+    <button id="blackout" class="sm">Blackout</button>
+    <button id="exportfseq" class="sm">Export .fseq</button>
+    <button id="exportxl" class="sm" title="Export layout + .fseq for xLights">⬆ xLights</button>
+  </div>
+  <!-- tabs -->
+  <div class="tabs">
+    <button id="tabbtnPatch" class="active">Patch &amp; Layout</button>
+    <button id="tabbtnSeq">Sequencer</button>
+    <span class="sp"></span>
+    <a class="lk" href="/laser.html">◇ Laser Art</a>
+    <a class="lk" href="/lasertl.html">◇ Laser Timeline</a>
+  </div>
+
+  <!-- PATCH & LAYOUT -->
+  <div class="pane" id="panePatch">
+    <div class="cols patchcols">
+      <div class="col l">
+        <h3>Add prop</h3><div id="palette"></div>
+        <label class="addbtn" style="cursor:pointer;text-align:center;color:var(--accent2);border-color:var(--accent2)">⬇ Import .xmodel / .qxf<input type="file" id="importFile" accept=".xmodel,.qxf" hidden></label>
+        <button id="importBulk" class="addbtn" style="text-align:center;color:var(--accent2)">⬇ Import xLights library…</button>
+        <label class="addbtn" style="cursor:pointer;text-align:center;color:var(--accent2);border-color:var(--accent2)">⬇ Import xLights layout…<input type="file" id="importLayout" accept=".xml" hidden></label>
+        <h3>Controllers</h3>
+        <div id="controllers"></div>
+        <button id="addCtrl" class="sm" style="width:100%;margin-top:6px">+ Controller</button>
+      </div>
+      <div class="center">
+        <div class="stagewrap"><canvas id="stage"></canvas>
+          <div class="hint">Drag props to place · click to select</div></div>
+      </div>
+      <div class="col r">
+        <h3>Props</h3><div id="patch" class="empty">No props yet.</div>
+        <h3>Selected prop</h3><div id="propInsp" class="empty">Select a prop.</div>
+        <h3>Groups</h3>
+        <div id="groupList" class="empty">No groups.</div>
+        <button id="newGroup" class="sm" style="width:100%;margin-top:6px">+ Group from selected</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SEQUENCER -->
+  <div class="pane" id="paneSeq" hidden>
+    <div class="cols seqcols">
+      <div class="col l">
+        <h3>Sequence</h3>
+        <input type="text" id="seqName" value="seq1" style="width:100%;margin-bottom:5px">
+        <div class="prow"><button id="newSeq" class="sm">New</button><button id="saveSeq" class="sm pri">Save</button><button id="importSeq" class="sm">Import</button></div>
+        <select id="loadSeq" class="sm" style="width:100%;margin-top:5px"><option value="">Load sequence…</option></select>
+        <label class="sm" style="display:block;cursor:pointer;text-align:center;margin-top:5px;color:var(--accent2);border:1px solid var(--accent2);border-radius:4px;padding:4px">⬇ Import xLights/FPP .fseq<input type="file" id="importFseq" accept=".fseq" hidden></label>
+        <h3>Add track</h3>
+        <div style="font-size:10px;color:var(--soft);font-family:var(--mono);margin-bottom:3px">Groups</div>
+        <div id="trkGroups" class="empty">—</div>
+        <div style="font-size:10px;color:var(--soft);font-family:var(--mono);margin:8px 0 3px">Props</div>
+        <div id="trkProps" class="empty">—</div>
+      </div>
+      <div class="center">
+        <div class="tbar">
+          <button id="play" class="pri">▶ Play</button>
+          <span class="t" id="clock">00:00:00:00</span>
+          <label class="kbd">BPM <input type="number" id="bpm" value="120" min="20" max="300"></label>
+          <label class="kbd">Len <input type="number" id="dur" value="30" min="2" max="1800">s</label>
+          <label class="kbd btnlike" style="cursor:pointer">♪ Song<input type="file" id="audiofile" accept="audio/*" hidden></label>
+          <span class="sep"></span>
+          <button id="key" class="sm">◆ Key</button><button id="delkey" class="sm">Del key</button>
+          <button id="aiBtn" class="sm pri">✨ Auto-Seq</button>
+          <button id="mtcBtn" class="sm" title="Follow external MIDI timecode">⧗ MTC</button>
+          <button id="ltcBtn" class="sm" title="Follow SMPTE LTC audio timecode">⧗ LTC</button>
+          <span class="kbd" id="selinfo">no track</span>
+        </div>
+        <div class="presetbar">
+          <div class="grp"><span class="lbl">Colour</span><div class="swatches" id="colors"></div></div>
+          <div class="grp" id="posWrap"><span class="lbl">Position</span><div class="prow" id="positions" style="grid-template-columns:repeat(3,auto)"></div></div>
+          <div class="grp" id="motWrap"><span class="lbl">Motion</span><div class="prow" id="motions" style="grid-template-columns:repeat(3,auto)"></div></div>
+          <div class="grp" id="laserWrap"><span class="lbl">Laser</span><div class="prow" id="laserlooks" style="grid-template-columns:repeat(3,auto)"></div></div>
+          <div class="grp" style="flex:1;min-width:200px"><span class="lbl">Auto looks <button id="autoGen" class="sm" style="padding:1px 7px">⚡ generate</button></span>
+            <div class="prow" id="looks" style="grid-template-columns:repeat(auto-fill,minmax(80px,1fr));max-width:460px;max-height:64px;overflow-y:auto"></div></div>
+          <div class="grp" id="groupFxWrap" style="flex:1;min-width:200px"><span class="lbl">Group FX <small style="color:var(--soft)">(writes keyframes)</small></span>
+            <div class="prow" id="groupfx" style="grid-template-columns:repeat(auto-fill,minmax(96px,1fr));max-width:460px;max-height:64px;overflow-y:auto"></div></div>
+        </div>
+        <canvas id="timeline"></canvas>
+      </div>
+      <div class="col r">
+        <h3>Track</h3><div id="trackInsp" class="empty">Add or pick a track.</div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="laserfont.js"></script>
+<script src="laserengine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

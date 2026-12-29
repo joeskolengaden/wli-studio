@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="7" fill="#12151c"/>
+  <!-- moving head: body + amber beam -->
+  <path d="M10 27 L3.5 11 L16.5 11 Z" fill="#f0a84a" opacity="0.9"/>
+  <circle cx="10" cy="27" r="3.4" fill="#f0a84a"/>
+  <circle cx="10" cy="27" r="1.4" fill="#12151c"/>
+  <!-- laser: white source + cyan rays -->
+  <g stroke="#4fd0e0" stroke-width="1.7" stroke-linecap="round">
+    <path d="M24 24 V11"/><path d="M24 24 L31 13"/><path d="M24 24 L17.5 13"/>
+    <path d="M24 24 L30.5 20"/><path d="M24 24 L17.5 20"/>
+  </g>
+  <circle cx="24" cy="24" r="2.6" fill="#ffffff"/>
+  <!-- DMX 3-pin XLR dots -->
+  <g fill="#ff5fcf"><circle cx="23.5" cy="5" r="1.5"/><circle cx="28.5" cy="5" r="1.5"/><circle cx="26" cy="8.4" r="1.5"/></g>
+</svg>

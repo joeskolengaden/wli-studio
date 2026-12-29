@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Build artifacts
+package/dist/
+*.app/
+
+# Local user data / scratch
+projects/
+.DS_Store
