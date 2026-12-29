@@ -25,6 +25,7 @@ class ShowPlayer:
         self._threads = []
         self._status = {"playing": False}
         self._t0 = 0.0
+        self._lock = threading.RLock()                      # HTTP requests arrive on many threads
 
     def state(self):
         return dict(self._status)
@@ -34,57 +35,61 @@ class ShowPlayer:
         frame index matches show-time `t` seconds. DMX and laser both read t0 live, so both jump."""
         if not self._status.get("playing"):
             return {"ok": False, "error": "no show playing"}
-        self._t0 = time.time() - float(t)
+        t = max(0.0, float(t))
+        self._t0 = time.time() - t
         self._status["t0"] = self._t0
         self._status["chasing"] = True
-        self._status["last_sync_t"] = round(float(t), 3)
-        return {"ok": True, "t": round(float(t), 3)}
+        self._status["last_sync_t"] = round(t, 3)
+        return {"ok": True, "t": round(t, 3)}
 
     def stop(self):
-        if self._stop:
-            self._stop.set()
-        for t in self._threads:
-            t.join(timeout=2.0)
-        self._threads = []
-        self._status["playing"] = False
-        return {"ok": True, "stopped": True}
+        with self._lock:
+            if self._stop:
+                self._stop.set()
+            for t in self._threads:
+                t.join(timeout=2.0)
+            self._threads = []
+            self._status["playing"] = False
+            return {"ok": True, "stopped": True}
 
-    def start(self, dur, fps, dmx_frames=None, dmx_out=None, laser=None, lasers=None):
-        """dmx_frames: list (len=nframes) of {universe_str: [0..255,...]} ; dmx_out: {proto, ip?}
-           lasers: list of {ip, frames, pps?, port?} (one per DAC/projector); `laser` is the
-           single-DAC shorthand. Each laser DAC streams on its own thread off the SHARED t0."""
-        self.stop()
-        self._stop = threading.Event()
-        self._t0 = time.time()                              # mutable shared clock origin (sync() moves it)
-        fps = float(fps) or 30.0
-        self._status = {"playing": True, "t0": self._t0, "fps": fps, "dur": dur,
-                        "dmx_frames_sent": 0, "dmx_universes": 0, "laser": None, "lasers": [],
-                        "chasing": False, "error": None}
-        self._threads = []
-        clock = lambda: time.time() - self._t0              # read live each frame → chases sync()
+    def start(self, dur, fps, dmx_frames=None, dmx_out=None, laser=None, lasers=None, start_at=0.0):
+        """dmx_frames: list (len=nframes) of {key: [0..255,...]}.
+           dmx_out   : {"outputs": {key: {proto, ip?, universe}}} — one entry per controller —
+                       or the short form {proto, ip?} where each key is the universe number.
+           lasers    : list of {ip, frames, pps?, port?} (one per DAC/projector); `laser` is the
+                       single-DAC shorthand. Each laser DAC streams on its own thread off the SHARED t0."""
+        with self._lock:
+            self.stop()
+            stop = self._stop = threading.Event()
+            fps = float(fps) if float(fps) > 0 else 30.0
+            self._t0 = time.time() - max(0.0, float(start_at))  # shared clock origin (sync() moves it)
+            self._status = {"playing": True, "t0": self._t0, "fps": fps, "dur": dur,
+                            "dmx_frames_sent": 0, "dmx_universes": 0, "laser": None, "lasers": [],
+                            "chasing": False, "error": None}
+            clock = lambda: time.time() - self._t0          # read live each frame → chases sync()
 
-        if dmx_frames and dmx_out:
-            self._threads.append(self._spawn(self._run_dmx, (clock, fps, dmx_frames, dmx_out)))
+            if dmx_frames and dmx_out:
+                self._threads.append(self._spawn(self._run_dmx, (stop, clock, fps, dmx_frames, dmx_out)))
 
-        laser_list = list(lasers or [])
-        if laser:                                           # single-DAC shorthand
-            laser_list.append(laser)
-        lstats = []
-        for ls in laser_list:
-            if not (ls and ls.get("ip") and ls.get("frames")):
-                continue
-            lstat = {"ip": ls["ip"]}
-            lstats.append(lstat)
-            self._threads.append(self._spawn(
-                stream_frames,
-                (ls["ip"], ls["frames"]),
-                {"fps": fps, "pps": int(ls.get("pps", 30000)), "stop": self._stop,
-                 "status": lstat, "port": int(ls.get("port", 7765)), "clock": clock}))
-        self._status["lasers"] = lstats
-        self._status["laser"] = lstats[0] if lstats else None   # back-compat: first DAC's status
+            laser_list = list(lasers or [])
+            if laser:                                       # single-DAC shorthand
+                laser_list.append(laser)
+            lstats = []
+            for ls in laser_list:
+                if not (ls and ls.get("ip") and ls.get("frames")):
+                    continue
+                lstat = {"ip": ls["ip"]}
+                lstats.append(lstat)
+                self._threads.append(self._spawn(
+                    stream_frames,
+                    (ls["ip"], ls["frames"]),
+                    {"fps": fps, "pps": int(ls.get("pps", 30000)), "stop": stop,
+                     "status": lstat, "port": int(ls.get("port", 7765)), "clock": clock}))
+            self._status["lasers"] = lstats
+            self._status["laser"] = lstats[0] if lstats else None   # back-compat: first DAC's status
 
-        # end the show after dur (loop until then) unless caller stops sooner
-        self._threads.append(self._spawn(self._run_timer, (dur,)))
+            # end the show when show-time passes dur unless the caller stops sooner
+            self._threads.append(self._spawn(self._run_timer, (stop, clock, float(dur))))
         time.sleep(0.2)                                     # surface immediate connect errors
         return self.state()
 
@@ -99,36 +104,50 @@ class ShowPlayer:
         except Exception as e:  # noqa: BLE001
             self._status["error"] = str(e)
 
-    def _run_timer(self, dur):
-        end = time.time() + float(dur)
-        while not self._stop.is_set() and time.time() < end:
-            time.sleep(0.05)
-        self._stop.set()
+    def _run_timer(self, stop, clock, dur):
+        while not stop.is_set() and clock() < dur:
+            time.sleep(0.02)
+        stop.set()
         self._status["playing"] = False
 
-    def _run_dmx(self, clock, fps, frames, out):
-        proto = (out.get("proto") or "sacn").lower()
-        ip = out.get("ip") or None
-        sender = ArtNetSender() if proto == "artnet" else SACNSender()
+    def _run_dmx(self, stop, clock, fps, frames, out):
+        outputs = out.get("outputs")
+        if not outputs:                                     # short form: key = universe number
+            keys = {k for f in frames for k in f}
+            outputs = {k: {"proto": out.get("proto"), "ip": out.get("ip"), "universe": k} for k in keys}
+        senders = {"artnet": ArtNetSender(), "sacn": SACNSender()}
+
+        def send(key, data):
+            o = outputs.get(key)
+            if not o:
+                return
+            proto = "artnet" if str(o.get("proto") or "").lower() == "artnet" else "sacn"
+            ip = o.get("ip") or ("255.255.255.255" if proto == "artnet" else None)
+            try:
+                senders[proto].send(int(o.get("universe", 1)), data, ip)
+            except (OSError, ValueError) as e:              # one bad interface must not stop the rest
+                self._status["error"] = f"DMX output to {ip or 'multicast'}: {e}"
+
         nf = len(frames)
         last = -1
         try:
-            while not self._stop.is_set():
+            while not stop.is_set():
                 i = int(clock() * fps) % nf          # clock() reads the live (chaseable) origin
                 if i != last:
                     frame = frames[i]
-                    for uni, data in frame.items():
-                        sender.send(int(uni), list(data), ip)
+                    for key, data in frame.items():
+                        send(key, bytes(data))
                     last = i
                     self._status["dmx_frames_sent"] += 1
                     self._status["dmx_universes"] = len(frame)
                     self._status["dmx_frame_index"] = i
                 time.sleep(min(0.004, 1.0 / (fps * 4)))
         finally:
-            try:
+            for _ in range(3):                              # leave no fixture lit when the show ends
+                for key in outputs:
+                    send(key, bytes(512))
+            for sender in senders.values():
                 sender.close()
-            except Exception:  # noqa: BLE001
-                pass
 
 
 if __name__ == "__main__":
@@ -212,6 +231,20 @@ if __name__ == "__main__":
     assert idx_fwd in (0, 1), f"chase to 5.0s expected frame 0-1, got {idx_fwd}"
     # backward jump to 0.1s: int(~0.15*10) → 1 or 2 — and strictly less than the free-run frame
     assert idx_back in (1, 2) and idx_back < idx_free, f"backward chase failed: free={idx_free} back={idx_back}"
+
+    # --- two controllers sharing a universe number stay separate; fixtures go dark at the end ---
+    del seen[:]
+    rxt = threading.Thread(target=recv_loop, args=(time.time() + 1.0,), daemon=True); rxt.start()
+    p3 = ShowPlayer()
+    outs = {"a": {"proto": "sacn", "ip": "127.0.0.1", "universe": 7},
+            "b": {"proto": "sacn", "ip": "127.0.0.1", "universe": 7}}
+    p3.start(dur=0.3, fps=10, dmx_out={"outputs": outs},
+             dmx_frames=[{"a": [11] + [0] * 511, "b": [22] + [0] * 511}])
+    time.sleep(0.5); rxt.join(timeout=1.0)
+    firsts = [v[0] for _, u, v in seen if u == 7]
+    assert 11 in firsts and 22 in firsts, firsts
+    assert firsts[-1] == 0 and not p3.state()["playing"], (firsts[-4:], p3.state())
+    p3.stop()
 
     print(f"showplayer.py OK — {len(seen)} sACN pkts (uni {universes_seen}, "
           f"red={len(reds)} green={len(greens)} frames advanced), 2 laser DACs "

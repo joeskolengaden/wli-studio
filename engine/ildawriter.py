@@ -20,6 +20,8 @@ def _header(fmt, name, company, records, frame, total, proj=0):
 def frame_bytes(points, name="LASERART", company="LDSTUDIO", frame=0, total=1):
     """points: list of dicts {x,y in [-1,1], r,g,b 0-255, blank:bool}. Returns one
     ILDA format-5 data frame (header + records). y is flipped to ILDA (y-up)."""
+    # a 0-record section means "end of file", so a dark frame still needs one blanked point
+    points = (points or [{"x": 0, "y": 0, "blank": True}])[:0xFFFF]
     n = len(points)
     out = bytearray(_header(5, name, company, n, frame, total))
     for i, p in enumerate(points):
@@ -98,4 +100,11 @@ if __name__ == "__main__":
     assert struct.unpack(">H", raw2[-8:-6])[0] == 0          # EOF 0-record
     assert struct.unpack(">H", raw2[-4:-2])[0] == 5          # EOF total = 5
     os.remove(p2)
+    # a dark frame in the middle must not end the animation early
+    p3 = os.path.join(tempfile.gettempdir(), "_ilddark.ild")
+    write_ild_anim(p3, [frames[0], [], frames[1]])
+    from ildareader import read_ild
+    got = read_ild(open(p3, "rb").read())
+    os.remove(p3)
+    assert got["count"] == 3 and not got["frames"][1]["paths"] and got["frames"][2]["paths"], got
     print("ildawriter.py OK —", info, "| anim:", ainfo)

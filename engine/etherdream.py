@@ -7,6 +7,8 @@ add-on handled when the hardware is present.
 """
 import socket
 import struct
+import threading
+import time
 
 PORT = 7765
 
@@ -52,10 +54,19 @@ def parse_status(resp):
 
 
 def _read_resp(s):
-    try:
-        return parse_status(s.recv(RESP_LEN))
-    except socket.timeout:
-        return None
+    """Read one whole 22-byte response (TCP may deliver it in pieces)."""
+    buf = b""
+    while len(buf) < RESP_LEN:
+        chunk = s.recv(RESP_LEN - len(buf))
+        if not chunk:
+            raise OSError("DAC closed the connection")
+        buf += chunk
+    return parse_status(buf)
+
+
+CHUNK = 600              # points per write; a frame larger than the DAC buffer goes out in pieces
+# an empty frame is a real, dark moment in the show — send blanked points so timing holds
+DARK_FRAME = [{"x": 0.0, "y": 0.0, "blank": True}] * 100
 
 
 def stream_frames(ip, frames, fps=30, pps=30000, stop=None, status=None,
@@ -63,7 +74,7 @@ def stream_frames(ip, frames, fps=30, pps=30000, stop=None, status=None,
     """Stream a LOOPING sequence of frames to an Ether Dream, advancing the displayed
     frame by wall-clock time and pacing writes against the DAC's buffer fullness.
 
-    frames : list of point-lists ({x,y,r,g,b,blank}).
+    frames : list of point-lists ({x,y,r,g,b,blank}); an empty list is a dark frame.
     stop   : threading.Event — set it to end the stream.
     status : dict, updated in place (frames_streamed, points_streamed, buffer_fullness,
              frame_index, playing, error, stopped).
@@ -71,33 +82,54 @@ def stream_frames(ip, frames, fps=30, pps=30000, stop=None, status=None,
     clock  : optional callable → current show time in seconds; overrides t0 and lets the
              stream CHASE an external clock (timecode) that moves t0 under it.
     """
-    import time
     status = status if status is not None else {}
-    frames = [f for f in frames if f]
-    if not frames:
+    if not any(frames):
         status.update(error="no frames"); return status
+    frames = [f or DARK_FRAME for f in frames]
+    fps = float(fps) if fps and float(fps) > 0 else 30.0
+    pps = max(1000, min(100000, int(pps)))
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM); s.settimeout(connect_timeout)
+
+    def exchange(cmd):
+        s.sendall(cmd)
+        return _read_resp(s)
+
     try:
         s.connect((ip, port))
         _read_resp(s)                                    # initial status broadcast
-        s.sendall(PREPARE); _read_resp(s)
-        s.sendall(begin_command(pps)); st = _read_resp(s)
+        st = exchange(PREPARE)
+        if st["resp"] != b"a":
+            status.update(playing=False, error="DAC refused to start (emergency stop active?)")
+            return status
         status.update(playing=True, error=None)
         t0 = t0 if t0 is not None else time.time(); fs = 0; ps = 0      # shared clock for DMX+laser lock
         now_fn = clock if clock is not None else (lambda: time.time() - t0)
+        pts, pos, idx, begun, rearms = [], 0, 0, False, 0
         while not (stop and stop.is_set()):
-            idx = int(now_fn() * fps) % len(frames)
-            pts = frames[idx]
-            full = st["buffer_fullness"] if st else 0
-            if BUFFER_CAP - full >= len(pts):            # room for a whole frame
-                s.sendall(write_command(pts)); st = _read_resp(s)
-                fs += 1; ps += len(pts)
+            if pos >= len(pts):                          # frame finished → pick the one for "now"
+                idx = int(now_fn() * fps) % len(frames)
+                pts, pos = frames[idx], 0
+                fs += 1
+            chunk = pts[pos:pos + CHUNK]
+            if BUFFER_CAP - st["buffer_fullness"] >= len(chunk):
+                st = exchange(write_command(chunk))
+                if st["resp"] == b"a":
+                    pos += len(chunk); ps += len(chunk)
+                    if not begun:                        # begin only once the buffer holds data
+                        st = exchange(begin_command(pps)); begun = True
                 status.update(frames_streamed=fs, points_streamed=ps, frame_index=idx,
-                              buffer_fullness=(st or {}).get("buffer_fullness", 0), ok=True)
+                              buffer_fullness=st["buffer_fullness"], ok=True)
             else:                                        # buffer full — let it drain
-                s.sendall(PING); st = _read_resp(s)
+                st = exchange(PING)
                 time.sleep(0.003)
-        s.sendall(STOP); _read_resp(s)
+            if begun and st["playback_state"] == 0:      # underrun dropped the DAC to idle → re-arm
+                rearms += 1
+                if rearms > 50:
+                    status.update(playing=False, error="DAC keeps dropping to idle (network too slow?)")
+                    return status
+                st = exchange(PREPARE); begun = False
+                status["underruns"] = rearms
+        exchange(STOP)
         status.update(playing=False, stopped=True)
         return status
     except OSError as e:
@@ -107,33 +139,19 @@ def stream_frames(ip, frames, fps=30, pps=30000, stop=None, status=None,
         s.close()
 
 
-def stream(ip, points, pps=30000, seconds=5.0):
+def stream(ip, points, pps=30000, seconds=5.0, port=PORT):
     """Best-effort live stream of one frame, repeated, for `seconds`. Needs a real DAC."""
     if not points:
         return {"error": "no points"}
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(3.0)
-    try:
-        s.connect((ip, PORT))
-        s.recv(2048)                         # initial status from DAC
-        s.sendall(PREPARE); s.recv(64)
-        s.sendall(begin_command(pps)); s.recv(64)
-        import time
-        frame = write_command(points)
-        end = time.time() + seconds
-        sent = 0
-        while time.time() < end:
-            s.sendall(frame); sent += 1
-            try:
-                s.recv(64)
-            except socket.timeout:
-                pass
-        s.sendall(STOP)
-        return {"ok": True, "frames_sent": sent, "points": len(points), "pps": pps}
-    except OSError as e:
-        return {"error": f"Ether Dream at {ip}:{PORT} not reachable ({e}). Check the DAC is on the LAN."}
-    finally:
-        s.close()
+    stop = threading.Event()
+    timer = threading.Timer(max(0.1, min(60.0, float(seconds))), stop.set)
+    timer.daemon = True
+    timer.start()
+    status = stream_frames(ip, [points], fps=30, pps=pps, stop=stop, status={}, port=port)
+    timer.cancel()
+    if status.get("error"):
+        return {"error": status["error"] + " Check the DAC is on the LAN."}
+    return {"ok": True, "frames_sent": status.get("frames_streamed", 0), "points": len(points), "pps": pps}
 
 
 if __name__ == "__main__":
@@ -173,6 +191,22 @@ if __name__ == "__main__":
     assert sim.max_fullness <= BUFFER_CAP, sim.max_fullness
     assert status.get("frame_index") is not None
     sim.close()
+
+    # ---- frames bigger than the DAC buffer, and dark frames that must hold their time ----
+    def run(frames, seconds, fps=10):
+        sim = SimDAC(); st = {}; ev = threading.Event()
+        th = threading.Thread(target=stream_frames,
+                              kwargs=dict(ip="127.0.0.1", frames=frames, fps=fps, stop=ev, status=st, port=sim.port))
+        th.start(); time.sleep(seconds); ev.set(); th.join(timeout=3); sim.close()
+        return sim, st
+    dot = {"x": 0, "y": 0, "r": 255, "g": 0, "b": 0}
+    big, st_big = run([[dot] * 4000], 0.4)
+    assert big.lit >= 4000 and not big.overflow and not st_big.get("error"), (big.lit, big.overflow, st_big)
+    late, st_late = run([[]] * 5 + [[dot] * 50], 0.3)     # lit only from 0.5 s
+    assert late.lit == 0 and late.points > 0, ("dark lead-in was skipped", late.lit, late.points)
+    assert not st_big.get("underruns"), st_big
+    once = SimDAC(); r = stream("127.0.0.1", [dot] * 10, seconds=0.2, port=once.port); once.close()
+    assert r.get("ok") and once.lit > 0, r
     print("etherdream.py OK — framing verified; live stream:",
           {"frames_streamed": status.get("frames_streamed"), "points_streamed": status.get("points_streamed"),
            "max_buffer": int(sim.max_fullness), "overflow": sim.overflow, "stopped": sim.stopped})

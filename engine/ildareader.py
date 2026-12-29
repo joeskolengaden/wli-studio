@@ -47,22 +47,29 @@ def _palette_color(pal, idx):
 
 
 def _points_to_paths(points):
-    """points: [(x,y,status,(r,g,b)), ...] -> list of lit paths."""
+    """points: [(x,y,status,(r,g,b)), ...] -> list of lit paths.
+    Blanking applies to the move TO a point, so the last blanked position is where the
+    next lit stroke starts. A colour change also starts a new path."""
     paths = []
     cur = None
+    prev = None                                  # position of the previous point
+
+    def flush():
+        if cur and len(cur["pts"]) > 1:
+            paths.append(cur)
+
     for (x, y, status, col) in points:
-        blank = bool(status & 0x40)
-        if blank:
-            if cur and len(cur["pts"]) > 1:
-                paths.append(cur)
+        if status & 0x40:
+            flush()
             cur = None
+        elif cur is None or cur["color"] != list(col):
+            flush()
+            start = [prev] if prev and prev != [x, y] else []
+            cur = {"color": list(col), "pts": start + [[x, y]]}
         else:
-            if cur is None:
-                cur = {"color": list(col), "pts": [[x, y]]}
-            else:
-                cur["pts"].append([x, y])
-    if cur and len(cur["pts"]) > 1:
-        paths.append(cur)
+            cur["pts"].append([x, y])
+        prev = [x, y]
+    flush()
     return paths
 
 
@@ -136,10 +143,8 @@ if __name__ == "__main__":
     assert out["count"] == 4, out["count"]
     assert out["formats"] == [5], out["formats"]
     f0 = out["frames"][0]
-    assert len(f0["paths"]) == 1, f0                      # lead blank then 2 lit pts = 1 path
-    assert len(f0["paths"][0]["pts"]) == 2
-    assert f0["paths"][0]["color"] == [255, 0, 0]
-    assert abs(f0["paths"][0]["pts"][0][0] - 0.5) < 0.01
+    assert [q["color"] for q in f0["paths"]] == [[255, 0, 0], [0, 255, 0]], f0   # one stroke per colour
+    assert abs(f0["paths"][0]["pts"][0][0] + 0.5) < 0.01 and abs(f0["paths"][0]["pts"][1][0] - 0.5) < 0.01
 
     # synthesize a format-1 (2D indexed) single frame, colour index 24 = pure green
     def rec1(x, y, status, idx):
@@ -153,7 +158,7 @@ if __name__ == "__main__":
     assert out2["count"] == 1 and out2["formats"] == [1], out2
     g = out2["frames"][0]["paths"][0]
     assert g["color"] == [0, 255, 0], g["color"]         # index 24 -> green from default palette
-    assert len(g["pts"]) == 2
+    assert len(g["pts"]) == 3, g                         # the stroke starts at the blanked position
 
     # synthesize a format-4 (3D true colour) frame -> z dropped, colour read
     def rec4(x, y, z, status, r, g, b):
@@ -168,5 +173,8 @@ if __name__ == "__main__":
     p4 = out3["frames"][0]["paths"][0]
     assert p4["color"] == [10, 20, 30], p4["color"]
     assert len(p4["pts"]) == 2
+    # a colour change without blanking splits the path, keeping both colours
+    two = _points_to_paths([(0, 0, 0x40, (255, 0, 0)), (1, 0, 0, (255, 0, 0)), (1, 1, 0, (0, 0, 255))])
+    assert [q["color"] for q in two] == [[255, 0, 0], [0, 0, 255]] and two[1]["pts"] == [[1, 0], [1, 1]], two
     print("ildareader.py OK — rt:", out["count"], "frames | fmt1 green:", g["color"],
           "| fmt4 colour:", p4["color"])

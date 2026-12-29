@@ -33,6 +33,7 @@ class SimDAC:
         # observability for tests
         self.writes = 0
         self.points = 0
+        self.lit = 0
         self.max_fullness = 0.0
         self.began = False
         self.stopped = False
@@ -56,8 +57,10 @@ class SimDAC:
         try:
             while True:
                 now = time.time()
-                if self.began and rate > 0:            # drain the buffer at the point rate
+                if pb == 2 and rate > 0:               # drain the buffer at the point rate
                     fullness = max(0.0, fullness - (now - last) * rate)
+                    if fullness <= 0:                  # underrun drops a real DAC back to idle
+                        pb = 0
                 last = now
                 try:
                     chunk = conn.recv(65536)
@@ -77,8 +80,10 @@ class SimDAC:
                         if len(buf) < 7:
                             break
                         _lw, rate = struct.unpack("<HI", buf[1:7]); buf = buf[7:]
-                        self.began = True; pb = 2; last = time.time()
-                        conn.sendall(_resp(b"a", b"b", pb, fullness, rate, self.points))
+                        code = b"I"
+                        if pb == 1 and fullness > 0:   # needs prepare + data first
+                            code = b"a"; self.began = True; pb = 2; last = time.time()
+                        conn.sendall(_resp(code, b"b", pb, fullness, rate, self.points))
                     elif c == b"d":
                         if len(buf) < 3:
                             break
@@ -86,13 +91,17 @@ class SimDAC:
                         need = 3 + n * 18
                         if len(buf) < need:
                             break
-                        buf = buf[need:]
+                        body, buf = buf[3:need], buf[need:]
+                        if pb == 0:                    # data is refused while idle
+                            conn.sendall(_resp(b"I", b"d", pb, fullness, rate, self.points))
+                            continue
+                        self.lit += sum(1 for k in range(n) if any(body[k * 18 + 6:k * 18 + 12]))
                         if fullness + n > BUFFER_CAP:
                             self.overflow = True
                         fullness = min(BUFFER_CAP, fullness + n)
                         self.writes += 1; self.points += n
                         self.max_fullness = max(self.max_fullness, fullness)
-                        conn.sendall(_resp(b"a", b"d", 2, fullness, rate, self.points))
+                        conn.sendall(_resp(b"a", b"d", pb, fullness, rate, self.points))
                     elif c == b"?":
                         buf = buf[1:]
                         conn.sendall(_resp(b"a", b"?", pb, fullness, rate, self.points))

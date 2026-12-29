@@ -9,13 +9,17 @@ import uuid
 
 E131_PORT = 5568
 _ACN_PID = b"ASC-E1.17\x00\x00\x00"
+_CID = uuid.uuid4().bytes                  # one source identity per process
+
+
+_SEQ = {}                                   # shared: every sender is one source
 
 
 class SACNSender:
     def __init__(self, source_name="WLI Studio", cid=None, fps_cap=44):
-        self.cid = cid or uuid.uuid4().bytes
+        self.cid = cid or _CID
         self.source_name = source_name.encode("utf-8")[:63]
-        self._seq = {}                      # per-universe sequence counter
+        self._seq = _SEQ                    # per-universe sequence counter
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         self.sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 16)
         # let multicast loop back on this host too (local monitoring / same-box FPP)

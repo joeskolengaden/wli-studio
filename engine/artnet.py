@@ -5,9 +5,12 @@ import struct
 ARTNET_PORT = 6454
 
 
+_SEQ = {}                                   # shared: every sender is one source
+
+
 class ArtNetSender:
     def __init__(self):
-        self._seq = {}
+        self._seq = _SEQ
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
 
