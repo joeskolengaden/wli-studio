@@ -223,6 +223,43 @@ The interface is served on `127.0.0.1` only (never exposed to the network). Live
 
 ---
 
+## Troubleshooting
+
+**The app won't open / "Python 3 not found."**
+WLI Studio needs Python 3. On **macOS** it's usually built in; if you see the alert, install it from [python.org](https://www.python.org/downloads/) and reopen. On **Windows**, install Python 3 and make sure you ticked **"Add Python to PATH"** during setup (re-run the installer and choose *Modify* if you missed it), then double-click **WLI Studio.bat** again.
+
+**macOS says the app "can't be opened" / is from an unidentified developer.**
+It's unsigned. **Right-click the app → Open → Open** (once). If macOS calls it "damaged", clear the quarantine flag in Terminal: `xattr -dr com.apple.quarantine "/Applications/WLI Studio.app"`, then open it.
+
+**The browser didn't open, or the page won't load.**
+The engine serves the UI locally — open **http://127.0.0.1:8787** yourself. If something else is using that port, the app picks the next free one; check the console window (Windows) or the Dock app's log for the actual address. Make sure the engine is still running (the Mac Dock icon / the Windows console window must stay open).
+
+**Nothing lights up on my rig when I press Go Live / Play Show.**
+Work down this list:
+- The computer and your DMX node / FPP are on the **same network**.
+- **Out** is set correctly (sACN or Art-Net) and, for unicast, the **IP** points at your node; for **sACN** you can leave IP blank to use multicast.
+- Each fixture's **universe and address** in Patch & Layout match how the fixture is actually addressed.
+- **● Go Live** is on (and you pressed **▶ Play**), or you pressed **▶ Play Show**.
+- Your **firewall** allows WLI Studio to send on the network (macOS/Windows prompt on first output — click *Allow*).
+- For **FPP**: put it in **Bridge mode** with a DMX channel output, and send sACN to the FPP's IP — or just **Export .fseq** and play it on the FPP standalone.
+
+**The graphics laser doesn't play on Play Show.**
+A laser **zone only streams if it has an Ether Dream DAC IP** — click the zone in the ◇ Laser panel and enter the DAC's IP, and make sure the DAC is reachable on the network. Without an IP the laser still previews on screen but sends nothing. To play on other laser software instead, **Export .ild** and open it there.
+
+**"+ Image" (laser art tracing) does nothing.**
+Image tracing uses the d3 library loaded from the internet; if you're **offline** it's unavailable. **Text, SVG and ILDA import still work fully offline** — use those, or connect to the internet once to trace a raster image.
+
+**Loading a sequence warns about "unmatched targets."**
+A sequence's tracks point at props/groups **by name**. Create props or groups in Patch & Layout with the names listed in the warning (or load the matching show), then the tracks will drive them.
+
+**Did I lose my work after reinstalling?**
+No — shows, sequences and exports live in **`~/Documents/WLI Studio/`** (macOS) or **`Documents\WLI Studio\`** (Windows), outside the app. Reinstalling or updating never touches that folder. If a show seems missing, check there and re-open it.
+
+**How do I stop the app?**
+macOS: right-click the Dock icon → **Quit**. Windows: **close the console window**. That stops the engine and all output.
+
+---
+
 ## Build / run from source
 
 The app is pure Python standard library + vanilla JS — no build step, no dependencies.
