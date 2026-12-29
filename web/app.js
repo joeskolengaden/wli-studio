@@ -161,7 +161,8 @@ function evalLayerState(layer, t) {
   const ks = layer.keys; if (!ks.length) return null;
   if (t <= ks[0].t) return ks[0].state;
   if (t >= ks[ks.length - 1].t) return ks[ks.length - 1].state;
-  let i = 0; while (i < ks.length - 1 && ks[i + 1].t <= t) i++;
+  let i = 0, hi = ks.length - 1;                       // binary search: imported tracks hold thousands of keys
+  while (hi - i > 1) { const mid = (i + hi) >> 1; if (ks[mid].t <= t) i = mid; else hi = mid; }
   const a = ks[i], b = ks[i + 1], k = (t - a.t) / Math.max(1e-4, b.t - a.t), o = clone(a.state);
   for (const key of ["dim", "r", "g", "b", "w", "pan", "tilt", "gobo", "wheel"]) o[key] = lerp(a.state[key], b.state[key], k);
   for (const key of ["color", "zoom", "scan", "rot"]) o.laser[key] = lerp(a.state.laser[key], b.state.laser[key], k);
@@ -668,7 +669,10 @@ const HIST = { undo: [], redo: [], last: "" }, SAVED = { show: "", seq: "" };
 const snapshot = () => JSON.stringify({ show: SHOW, seq: SEQ, name: byId("showName").value, seqName: byId("seqName").value });
 function commit() {                                       // called after anything that may have edited
   const now = snapshot(); if (now === HIST.last) return;
-  HIST.undo.push(HIST.last); if (HIST.undo.length > 60) HIST.undo.shift(); HIST.redo = []; HIST.last = now; }
+  HIST.undo.push(HIST.last); HIST.redo = []; HIST.last = now;
+  // at most 60 steps, and no more than ~100 MB of text however large the show is
+  let size = HIST.undo.reduce((n, s) => n + s.length, 0);
+  while (HIST.undo.length > 1 && (HIST.undo.length > 60 || size > 5e7)) size -= HIST.undo.shift().length; }
 function restore(from, to) {
   commit(); if (!from.length) return toast(from === HIST.undo ? "Nothing to undo" : "Nothing to redo");
   to.push(HIST.last); HIST.last = from.pop();
@@ -686,6 +690,7 @@ async function exportFseq() {
   if (!SHOW.props.length) return toast("Add some fixtures first");
   const at = (p) => (p.universe - 1) * 512 + p.address - 1;                 // same numbering as the xLights layout export
   const channels = Math.max(16, ...SHOW.props.map((p) => at(p) + p.channels.length));
+  if (channels > 256 * 512) return toast("Universe numbers above 256 are too high for an .fseq export — lower them first", 6000);
   const step = Math.round(1000 / SEQ.fps), n = Math.round(SEQ.dur * 1000 / step), frames = [];
   for (let i = 0; i < n; i++) { const t = i * step / 1000, fr = new Array(channels).fill(0);
     SHOW.props.forEach((p, idx) => { const base = at(p); propEval(p, t, idx).buf.forEach((v, k) => { fr[base + k] = v; }); });

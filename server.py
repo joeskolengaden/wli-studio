@@ -101,7 +101,7 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
         ".svg": "image/svg+xml", ".ico": "image/x-icon"}
 # any language and punctuation is fine in a show name; only path/reserved characters are not
 SAFE = re.compile(r'^(?![. ])[^/\\:*?"<>|\x00-\x1f]{1,100}$')
-MAX_BODY = 256 * 1024 * 1024
+MAX_BODY = 1024 * 1024 * 1024      # a long multi-universe show is a few hundred MB of JSON
 
 
 def read_json(path):
