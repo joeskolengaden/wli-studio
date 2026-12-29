@@ -52,6 +52,44 @@ A show can mix **all of it at once** — DMX fixtures on any number of interface
 
 ---
 
+## Tutorial — build your first show (≈10 minutes)
+
+A complete walkthrough: lay out a rig, program DMX, add a graphics laser, then play it all together. You don't need any hardware to follow along — everything previews on screen; the output steps are only needed when you have a rig to drive.
+
+### Part A · Lay out your rig — *Patch & Layout*
+
+1. **Launch WLI Studio.** It opens on the **Patch & Layout** tab.
+2. **Add fixtures.** In **Add Prop** (left), click **RGBW Par**, then **Moving Head**, then **DMX Laser (8ch)**. Each drops onto the stage — **drag** them where you want.
+3. **Add an output.** Under **Controllers** (left), choose **sACN** (or **Art-Net**), type your node / FPP **IP** (leave blank for sACN multicast), and set the **universe**. Fixtures auto-patch to sequential DMX addresses (shown under each prop on the right).
+4. *(Optional)* **Make a group.** Select a few fixtures on the stage, then **+ Group from selected** (right). Auto-groups — *All*, *All Pars*, *All Heads*, *All Lasers* — are created for you.
+
+### Part B · Program the DMX — *Sequencer*
+
+5. Click the **Sequencer** tab. Set **Len** (show length in seconds) and **BPM** in the transport bar.
+6. **Add a track.** Under **Add track** (left), click a group (e.g. *All Pars*) or a single prop (e.g. *RGBW Par 1*). It appears as a row on the timeline.
+7. **Key a look.** With the track selected, click a spot on the **time ruler** to move the playhead, click a **Colour** swatch (or a **Position / Motion / Laser** preset), then press **◆ Key**. Move the playhead forward, pick a different look, press **◆ Key** again — the timeline **tweens between keys**. Repeat to build the show.
+8. **Or use one-click effects.** With a **group** track, click a **Group FX** button — *Chase, Wave, Build, Rainbow* (heads also get *Fan Out / Symmetry*) — to write keyframes across the whole group at once. Or press **✨ Auto-Seq** to generate tracks from a text prompt + the loaded song.
+9. **Preview.** Press **Space** (or **▶ Play**) to watch the playhead run; the fixtures animate in the preview.
+
+### Part C · Add a graphics laser — *◇ Laser*
+
+10. In the transport bar, click **◇ Laser**. The full graphics-laser timeline opens **below your DMX tracks**.
+11. A **Laser 1** zone is already there. If you have an **Ether Dream** DAC, click the zone and enter its **IP** (a zone needs an IP to play on real hardware).
+12. Click **+ Text**, type your message (e.g. a greeting), and tweak **size / colour / 2D-3D** in the inspector. Or use **+ SVG / + Image / + ILDA** to import artwork.
+13. Drag the clip's **start/end** on the laser strip to time it. The preview shows the vector output with a live **point count** and **flicker Hz**.
+
+### Part D · Save, play and output
+
+14. **Save.** Name the show (top **Save show**, or the sequence name on the left) and save — your DMX tracks **and** the laser timeline are stored together in one file.
+15. **Go Live (DMX).** Set **Out** (sACN / Art-Net) and **IP** in the top bar, then click **● Go Live** to stream DMX to your rig while you play. **Blackout** zeroes everything.
+16. **▶ Play Show.** Plays every DMX universe **and** every laser DAC from one clock — DMX and lasers stay perfectly in sync. (Lasers stream only to zones that have a DAC IP.)
+17. **Export.** **Export .fseq** writes the whole show for **FPP** to play standalone; **Export .ild** (in the laser panel) writes ILDA frames for LaserBoy / Pangolin.
+18. *(Advanced)* **Chase timecode.** Enable **⧗ MTC** or **⧗ LTC** to slave the whole show to incoming SMPTE / MIDI timecode from a larger production.
+
+That's a full DMX-plus-laser show, programmed, saved and ready to play. The reference below explains every control in each workspace.
+
+---
+
 ## The interface
 
 ### Patch & Layout — build your rig
