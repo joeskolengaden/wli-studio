@@ -488,6 +488,15 @@ function updateClock() { byId("clock").textContent = fmtTC(UI.t); }
 
 /* ---- cross-page transport sync (Sequencer ↔ Laser Timeline preview) ----
    A page that is playing leads; paused pages follow its playhead. Position-only, throttled. */
+// ---- embedded laser-timeline bridge: the Sequencer's ◇ Laser panel edits SEQ.laser live ----
+function laserFrameWin() { const f = byId("laserFrame"); return f && f.contentWindow; }
+function pushLaserToFrame() { const w = laserFrameWin(); if (w) { w.postMessage({ type: "wli_load_laser", lz: SEQ.laser || null }, "*");
+  w.postMessage({ type: "wli_set_dur", dur: SEQ.dur, fps: SEQ.fps }, "*"); } }
+window.addEventListener("message", (ev) => { const m = ev.data; if (!m || !m.type) return;
+  if (m.type === "wli_laser_ready") pushLaserToFrame();            // panel booted → hand it the show's laser data
+  else if (m.type === "wli_laser_data") { SEQ.laser = m.lz; }      // panel edited → unify into the show (Save + Play Show use it)
+});
+
 const XPORT = ("BroadcastChannel" in window) ? new BroadcastChannel("wli_xport") : null;
 let _xportLast = 0, _xportPrevT = -1;
 function xbroadcast() { if (!XPORT) return; const now = performance.now(); if (now - _xportLast < 45) return; _xportLast = now;
@@ -528,7 +537,7 @@ async function saveSeq() { const name = byId("seqName").value.trim(); if (!name)
   await fetch("/api/sequence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, data: seqData() }) }); listSeqs(); toast("Sequence saved: " + name); }
 function loadSeqData(d) { SEQ = { name: d.name || "seq1", bpm: d.bpm || 120, dur: d.dur || 30, fps: d.fps || 30,
     tracks: (d.tracks || []).map((t) => ({ id: uid("t"), target: t.target, layers: (t.layers || []).map((l) => ({ id: uid("l"), name: l.name, on: l.on !== false, blend: l.blend || "normal", keys: l.keys || [] })) })), laser: d.laser || null };
-  byId("seqName").value = SEQ.name; byId("bpm").value = SEQ.bpm; byId("dur").value = SEQ.dur; UI.selTrack = UI.selLayer = null; renderTrackInsp(); drawTimeline();
+  byId("seqName").value = SEQ.name; byId("bpm").value = SEQ.bpm; byId("dur").value = SEQ.dur; UI.selTrack = UI.selLayer = null; renderTrackInsp(); drawTimeline(); pushLaserToFrame();
   const missing = SEQ.tracks.filter((t) => resolveTarget(t.target).length === 0).map((t) => t.target.ref);
   if (missing.length) toast("Sequence loaded. Unmatched targets (make groups/props with these names): " + [...new Set(missing)].join(", "), 6000); }
 async function listSeqs() { const j = await (await fetch("/api/sequences")).json(); byId("loadSeq").innerHTML = '<option value="">Load sequence…</option>' + j.sequences.map((n) => `<option>${n}</option>`).join(""); }
@@ -789,7 +798,11 @@ async function init() {
   const loadSeqSel = async (e) => { if (!e.target.value) return; const j = await (await fetch("/api/sequence?name=" + encodeURIComponent(e.target.value))).json(); if (j.data) loadSeqData(j.data); };
   byId("loadSeq").onchange = loadSeqSel; byId("importSeq").onclick = () => byId("loadSeq").focus();
   byId("play").onclick = togglePlay; byId("key").onclick = keyLayer; byId("delkey").onclick = delKey; byId("aiBtn").onclick = aiPanel; byId("mtcBtn").onclick = toggleMTC; byId("ltcBtn").onclick = toggleLTC;
-  byId("bpm").oninput = (e) => { SEQ.bpm = clamp(+e.target.value, 20, 300); }; byId("dur").oninput = (e) => { SEQ.dur = clamp(+e.target.value, 2, 1800); };
+  byId("bpm").oninput = (e) => { SEQ.bpm = clamp(+e.target.value, 20, 300); }; byId("dur").oninput = (e) => { SEQ.dur = clamp(+e.target.value, 2, 1800); const w = laserFrameWin(); if (w) w.postMessage({ type: "wli_set_dur", dur: SEQ.dur, fps: SEQ.fps }, "*"); };
+  byId("laserToggle").onclick = () => { const p = byId("laserPanel"); p.hidden = !p.hidden;
+    byId("laserToggle").classList.toggle("pri", !p.hidden); byId("paneSeq").classList.toggle("laseropen", !p.hidden);
+    drawTimeline();                              // re-fit the DMX timeline to its new height
+    if (!p.hidden) { pushLaserToFrame(); setTimeout(() => p.scrollIntoView({ behavior: "smooth", block: "nearest" }), 60); } };
   byId("audiofile").onchange = (e) => { const f = e.target.files[0]; if (f) loadAudio(f); };
   addEventListener("keydown", (e) => { if (e.target.tagName === "INPUT") return; if (e.code === "Space") { e.preventDefault(); togglePlay(); } if (e.key === "k") keyLayer(); });
   // seed a working demo show

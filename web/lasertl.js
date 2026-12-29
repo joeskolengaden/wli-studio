@@ -17,6 +17,26 @@ let LZ = {
 };
 const UI = { sel: null, selKey: null, t: 0, playing: false, edit: null, _last: 0 };
 
+// ---------- embed mode: run inside the Sequencer as a live laser panel ----------
+const EMBED = new URLSearchParams(location.search).has("embed");
+let _postPending = 0, _applyingParent = false;
+function serializeLZ() { return JSON.parse(JSON.stringify({ zones: LZ.zones, entries: LZ.entries, dur: LZ.dur, fps: LZ.fps })); }
+function postLaserData() {               // tell the host Sequencer about edits so they land in SEQ.laser
+  if (!EMBED || _applyingParent) return; clearTimeout(_postPending);
+  _postPending = setTimeout(() => { try { parent.postMessage({ type: "wli_laser_data", lz: serializeLZ() }, "*"); } catch (e) {} }, 120);
+}
+function applyLaserData(L) {              // the host sent the show's stored laser timeline
+  _applyingParent = true;                // don't echo the host's own data straight back while applying it
+  if (L) { LZ.zones = (L.zones && L.zones.length) ? L.zones : LZ.zones; LZ.entries = L.entries || [];
+    if (L.dur) { LZ.dur = L.dur; $("dur").value = LZ.dur; } if (L.fps) { LZ.fps = L.fps; $("fps").value = LZ.fps; } }
+  UI.sel = LZ.entries[0] ? LZ.entries[0].id : null; renderAll(); _applyingParent = false;
+}
+if (EMBED) addEventListener("message", (ev) => { const m = ev.data; if (!m || !m.type) return;
+  if (m.type === "wli_load_laser") applyLaserData(m.lz);
+  else if (m.type === "wli_set_dur") { if (m.dur) { LZ.dur = clamp(+m.dur, 2, 600); $("dur").value = LZ.dur; }
+    if (m.fps) { LZ.fps = clamp(+m.fps, 5, 60); $("fps").value = LZ.fps; } }
+});
+
 // ---------- content builders ----------
 function textRawPaths(en) {
   return FT.textToPaths(en.text || "", { font: en.font, size: en.size, tracking: en.tracking })
@@ -126,7 +146,7 @@ function loadImage(img, label) {
 // ---------- selection + render ----------
 function select(id) { UI.sel = id; UI.selKey = null; refreshEdit(); }
 function refreshEdit() { const e = sel(); UI.edit = e ? Object.assign({}, E.interpKeys(e, UI.t)) : null; }
-function renderAll() { renderZones(); renderEntries(); renderInsp(); fillExpZones(); }
+function renderAll() { renderZones(); renderEntries(); renderInsp(); fillExpZones(); if (EMBED) postLaserData(); }
 
 function renderZones() {
   const box = $("zoneList"); box.innerHTML = "";
@@ -413,7 +433,16 @@ function wire() {
   $("loadfromshow").onclick = loadFromShow;
   $("stream").onclick = streamDac;
   tl.addEventListener("click", (ev) => { const r = tl.getBoundingClientRect(); UI.t = clamp((ev.clientX - r.left - 4) / (r.width - 8) * LZ.dur, 0, LZ.dur); UI.selKey = null; refreshEdit(); if (sel()) renderInsp(); });
-  addEventListener("keydown", (ev) => { if (ev.target.tagName === "INPUT") return; if (ev.code === "Space") { ev.preventDefault(); $("play").click(); } });
-  renderAll(); addText(); requestAnimationFrame((n) => { UI._last = n; loop(n); });
+  addEventListener("keydown", (ev) => { if (EMBED) return; if (ev.target.tagName === "INPUT") return; if (ev.code === "Space") { ev.preventDefault(); $("play").click(); } });
+  renderAll();
+  if (EMBED) {                              // embedded in the Sequencer: host drives transport/length + supplies the data
+    document.body.classList.add("embed");
+    ["dur", "fps", "play", "stopb"].forEach((id) => { const el = $(id); if (el) { const lab = el.closest("label"); (lab || el).style.display = "none"; } });
+    document.querySelectorAll(".top a.btn").forEach((a) => (a.style.display = "none"));
+    ["savetoshow", "loadfromshow"].forEach((id) => { const el = $(id); if (el) el.style.display = "none"; });
+    const logo = document.querySelector(".logo"); if (logo) logo.textContent = "◇ Laser";
+    try { parent.postMessage({ type: "wli_laser_ready" }, "*"); } catch (e) {}   // ask host for the show's laser data
+  } else { addText(); }                       // standalone page: seed a starter clip
+  requestAnimationFrame((n) => { UI._last = n; loop(n); });
 }
 wire();

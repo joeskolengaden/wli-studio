@@ -97,11 +97,21 @@ Preset effects come in **two tiers** (both built automatically from each fixture
 
 Other controls: **BPM** beat grid · **Song** (load audio to scrub against) · **MTC / LTC** timecode chase · **Export .fseq** for FPP · **Import xLights/FPP .fseq** · **↑ xLights** round-trip.
 
+#### ◇ Laser — the full graphics-laser timeline, in the Sequencer
+
+The **◇ Laser** button in the transport bar opens the **complete vector/ILDA laser editor right inside the Sequencer**, below your DMX tracks — the same tool as the standalone Laser Timeline page, so you design DMX fixtures and graphics lasers in one place.
+
+![The graphics laser timeline embedded in the Sequencer](docs/screenshots/05-sequencer-laser.png)
+
+- Add **laser zones** (one per projector / DAC) and **Text / SVG / Image / ILDA** entries, with the live galvo preview, point count and flicker readout.
+- Everything you do here is part of the **same show** — it's stored in the sequence file on **Save** and plays from **▶ Play Show** time-locked with the DMX tracks above. The playhead is shared, so scrubbing or playing the DMX timeline moves the laser preview too.
+- The standalone **◇ Laser Timeline** and **◇ Laser Art** pages are still there (top-right) for full-screen work; they read and write the same show.
+
 ### Laser Timeline — vector laser shows
 
 ![Laser Timeline](docs/screenshots/03-laser-timeline.png)
 
-Build a show for **graphics (ILDA) lasers** that draw real vector shapes, text and imported art.
+Build a show for **graphics (ILDA) lasers** that draw real vector shapes, text and imported art. *(This same editor is also embedded in the Sequencer — see [◇ Laser](#-laser--the-full-graphics-laser-timeline-in-the-sequencer) — so you can keep it inline with your DMX tracks; the standalone page is for full-screen work.)*
 
 - **Zones / Outputs** — each zone is one laser projector / ILDA output, with its own Ether Dream DAC IP and colour. Add as many as you have lasers.
 - **Entries** — add **Text**, **SVG**, **Image** or raw **ILDA** frames; set each entry's zone and its start/end time on the timeline.
@@ -131,7 +141,7 @@ WLI Studio supports **both** kinds of laser, in different places — this trips 
 |---|---|---|
 | What it is | A laser controlled over DMX channels (pattern, colour, zoom, scan) | A laser that draws XY vector frames (text, shapes, logos) via a galvo DAC |
 | Add it in | **Patch & Layout** → "DMX Laser (8ch)" | **Laser Timeline** → add a zone |
-| Sequence it in | The main **Sequencer**, like any fixture | The **Laser Timeline** / **Laser Art** |
+| Sequence it in | The main **Sequencer**, like any fixture | The Sequencer's **◇ Laser** panel (or the standalone **Laser Timeline**) |
 | Output | sACN / Art-Net / `.fseq` (DMX) | `.ild` file or live to an Ether Dream DAC |
 
 Both play together in a unified show.
