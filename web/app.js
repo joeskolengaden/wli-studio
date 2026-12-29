@@ -4,6 +4,10 @@ const byId = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, k) => a + (b - a) * k;
 const uid = (p) => (p || "x") + Math.random().toString(36).slice(2, 8);
+// every name typed by the user or read from a file goes through this before it reaches innerHTML
+const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+const postJSON = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+function uniqueName(base, list) { let n = base, i = 2; while (list.some((x) => x.name === n)) n = base + " " + i++; return n; }
 
 let LIB = null;
 let SHOW = { name: "untitled", controllers: [], props: [], groups: [], presets: [] };
@@ -13,7 +17,7 @@ const UI = { tab: "patch", selProp: null, selTrack: null, selLayer: null,
 
 function defaultState() {
   return { dim: 1, r: 255, g: 255, b: 255, w: 0, pan: 0.5, tilt: 0.5, motion: null,
-    shutter: 1, gobo: 0, wheel: 0, laser: { pattern: 0, color: 0, zoom: 0.5, scan: 200, mode: 90, rot: 0 } };
+    shutter: 1, strobe: 0, gobo: 0, wheel: 0, laser: { pattern: 0, color: 0, zoom: 0.5, scan: 200, mode: 90, rot: 0 } };
 }
 const clone = (s) => JSON.parse(JSON.stringify(s));
 const profile = (k) => LIB.fixtures.find((f) => f.key === k);
@@ -33,16 +37,22 @@ function renderControllers() {
   box.className = "";
   SHOW.controllers.forEach((c) => {
     const d = document.createElement("div"); d.className = "item"; d.style.flexWrap = "wrap";
-    d.innerHTML = `<input type="text" value="${c.name}" style="width:96px" data-k="name">
+    d.innerHTML = `<input type="text" value="${esc(c.name)}" style="width:96px" data-k="name">
       <select data-k="proto"><option value="sacn"${c.proto === "sacn" ? " selected" : ""}>sACN</option><option value="artnet"${c.proto === "artnet" ? " selected" : ""}>Art-Net</option></select>
-      <input type="text" value="${c.ip}" placeholder="IP" style="width:92px" data-k="ip">
+      <input type="text" value="${esc(c.ip)}" placeholder="IP" style="width:92px" data-k="ip">
       <span class="tag">U</span><input type="number" value="${c.universe}" min="1" max="63999" style="width:58px" data-k="universe">
       <button class="sm" data-del="1">✕</button>`;
-    d.querySelectorAll("[data-k]").forEach((el) => el.oninput = () => {
-      const k = el.dataset.k; c[k] = k === "universe" ? clamp(+el.value, 1, 63999) : el.value; autoAddress(); });
-    d.querySelector("[data-del]").onclick = () => { SHOW.controllers = SHOW.controllers.filter((x) => x !== c);
-      SHOW.props.forEach((p) => { if (p.controllerId === c.id) p.controllerId = (SHOW.controllers[0] || {}).id; });
-      renderControllers(); renderPatch(); };
+    d.querySelectorAll("[data-k]").forEach((el) => el.onchange = () => {
+      const k = el.dataset.k;
+      if (k === "universe") { const u = clamp(Math.round(+el.value) || 1, 1, 63999), delta = u - c.universe; c.universe = u;
+        SHOW.props.forEach((p) => { if (p.controllerId === c.id) p.universe = clamp(p.universe + delta, 1, 63999); }); }
+      else c[k] = el.value.trim();
+      renderPatch(); renderPropInsp(); });
+    d.querySelector("[data-del]").onclick = () => {
+      if (SHOW.controllers.length < 2) return toast("Keep at least one controller");
+      SHOW.controllers = SHOW.controllers.filter((x) => x !== c);
+      SHOW.props.forEach((p) => { if (p.controllerId === c.id) { p.controllerId = SHOW.controllers[0].id; placeProp(p); } });
+      renderControllers(); renderPatch(); renderPropInsp(); };
     box.appendChild(d);
   });
 }
@@ -51,19 +61,38 @@ function renderControllers() {
 function addProp(key) {
   const p = profile(key);
   const ctrl = SHOW.controllers[0] || (addController(), SHOW.controllers[0]);
-  const prop = { id: uid("p"), key, name: p.name.split(" · ")[0] + " " + (SHOW.props.length + 1),
+  const base = p.name.split(" · ")[0];
+  let n = SHOW.props.length + 1; while (propByName(base + " " + n)) n++;
+  const prop = { id: uid("p"), key, name: base + " " + n,
     x: 0.15 + (SHOW.props.length % 6) * 0.13, y: 0.4 + ((SHOW.props.length / 6 | 0) * 0.16),
     controllerId: ctrl.id, universe: ctrl.universe, address: 1, caps: p.caps || {}, channels: p.channels,
     base: defaultState() };
-  SHOW.props.push(prop); autoAddress(); selectProp(prop.id); renderPatch(); refreshTrackSidebar();
+  placeProp(prop); SHOW.props.push(prop); selectProp(prop.id); renderPatch(); refreshTrackSidebar();
 }
-function autoAddress() {
-  const next = {};
-  for (const prop of SHOW.props) {
-    const c = ctrlById(prop.controllerId); prop.universe = c ? c.universe : 1;
-    const key = prop.controllerId + ":" + prop.universe; next[key] = next[key] || 1;
-    prop.address = next[key]; next[key] += prop.channels.length;
+// First free gap on the prop's controller, spilling into the next universe when one is full.
+// Fixtures already patched are never renumbered (their address is set on the physical unit).
+function placeProp(prop) {
+  const c = ctrlById(prop.controllerId), len = prop.channels.length;
+  for (let u = c ? c.universe : 1; ; u++) {
+    const used = SHOW.props.filter((o) => o !== prop && o.controllerId === prop.controllerId && o.universe === u)
+      .sort((a, b) => a.address - b.address);
+    let a = 1;
+    for (const o of used) { if (a + len - 1 < o.address) break; a = Math.max(a, o.address + o.channels.length); }
+    if (a + len - 1 <= 512 || (!used.length && a === 1)) { prop.universe = u; prop.address = a; return; }
   }
+}
+function patchProblem(p) {
+  const end = p.address + p.channels.length - 1;
+  if (end > 512) return "runs past channel 512";
+  const hit = SHOW.props.find((o) => o !== p && o.controllerId === p.controllerId && o.universe === p.universe
+    && o.address <= end && p.address <= o.address + o.channels.length - 1);
+  return hit ? "overlaps " + hit.name : "";
+}
+function renameProp(p, name) {
+  name = name.trim(); if (!name || name === p.name) return;
+  name = uniqueName(name, SHOW.props.filter((x) => x !== p));
+  SEQ.tracks.forEach((t) => { if (t.target.type === "prop" && t.target.ref === p.name) t.target = { type: "prop", ref: name }; });
+  p.name = name;
 }
 function selectProp(id) { UI.selProp = id; renderPatch(); renderPropInsp(); }
 function propById(id) { return SHOW.props.find((p) => p.id === id); }
@@ -73,29 +102,32 @@ function renderPatch() {
   if (!SHOW.props.length) { box.className = "empty"; box.textContent = "No props yet."; return; }
   box.className = ""; box.innerHTML = "";
   SHOW.props.forEach((pr) => { const b = document.createElement("button"); b.className = "addbtn" + (pr.id === UI.selProp ? " sel" : "");
-    const c = ctrlById(pr.controllerId);
-    b.innerHTML = `${pr.name}<small>${c ? c.name : "?"} · U${pr.universe} @${pr.address} · ${pr.channels.length}ch</small>`;
+    const c = ctrlById(pr.controllerId), bad = patchProblem(pr);
+    b.innerHTML = `${esc(pr.name)}<small>${esc(c ? c.name : "?")} · U${pr.universe} @${pr.address} · ${pr.channels.length}ch</small>`
+      + (bad ? `<small style="color:var(--bad)">⚠ ${esc(bad)}</small>` : "");
     b.onclick = () => selectProp(pr.id); box.appendChild(b); });
 }
 function renderPropInsp() {
   const p = propById(UI.selProp), box = byId("propInsp");
   if (!p) { box.className = "empty"; box.textContent = "Select a prop."; return; }
   box.className = "";
-  const opts = SHOW.controllers.map((c) => `<option value="${c.id}"${c.id === p.controllerId ? " selected" : ""}>${c.name}</option>`).join("");
-  let h = `<div class="field"><input type="text" id="piName" value="${p.name}" style="width:100%"></div>`;
+  const opts = SHOW.controllers.map((c) => `<option value="${c.id}"${c.id === p.controllerId ? " selected" : ""}>${esc(c.name)}</option>`).join("");
+  let h = `<div class="field"><input type="text" id="piName" value="${esc(p.name)}" style="width:100%"></div>`;
   h += `<div class="field">Controller <select id="piCtrl">${opts}</select></div>`;
+  h += `<div class="field">Universe <input type="number" id="piUni" value="${p.universe}" min="1" max="63999"></div>`;
   h += `<div class="field">Address <input type="number" id="piAddr" value="${p.address}" min="1" max="512"></div>`;
   h += `<div class="field">Base dim <input type="range" id="piDim" min="0" max="100" value="${Math.round(p.base.dim * 100)}"></div>`;
   if (p.caps.rgb || p.caps.laser) h += `<div class="field">Base colour <span id="piCols"></span></div>`;
   h += `<div class="field"><button id="piDel" class="sm">Remove prop</button></div>`;
   h += `<div class="chanbars" id="piChans"></div>`;
   box.innerHTML = h;
-  byId("piName").oninput = (e) => { p.name = e.target.value; renderPatch(); refreshTrackSidebar(); };
-  byId("piCtrl").onchange = (e) => { p.controllerId = e.target.value; autoAddress(); renderPatch(); };
-  byId("piAddr").oninput = (e) => { p.address = clamp(+e.target.value, 1, 512); renderPatch(); };
+  byId("piName").onchange = (e) => { renameProp(p, e.target.value); e.target.value = p.name; renderPatch(); renderGroups(); refreshTrackSidebar(); renderTrackInsp(); };
+  byId("piCtrl").onchange = (e) => { p.controllerId = e.target.value; placeProp(p); renderPatch(); renderPropInsp(); };
+  byId("piUni").onchange = (e) => { p.universe = clamp(Math.round(+e.target.value) || 1, 1, 63999); renderPatch(); };
+  byId("piAddr").onchange = (e) => { p.address = clamp(Math.round(+e.target.value) || 1, 1, 512); renderPatch(); };
   byId("piDim").oninput = (e) => { p.base.dim = e.target.value / 100; };
   byId("piDel").onclick = () => { SHOW.props = SHOW.props.filter((x) => x !== p); SHOW.groups.forEach((g) => g.propIds = g.propIds.filter((i) => i !== p.id));
-    UI.selProp = null; autoAddress(); renderPatch(); renderPropInsp(); renderGroups(); refreshTrackSidebar(); };
+    UI.selProp = null; renderPatch(); renderPropInsp(); renderGroups(); refreshTrackSidebar(); };
   if (byId("piCols")) { const sp = byId("piCols"); LIB.colorPresets.forEach((c) => { const d = document.createElement("span");
     d.className = "sw"; d.style.cssText = "display:inline-block;width:16px;height:16px;margin-left:3px;background:rgb(" + c.rgb.join(",") + ")";
     d.onclick = () => { [p.base.r, p.base.g, p.base.b] = c.rgb; p.base.w = c.name === "White" ? 255 : 0; p.base.dim = c.name === "Off" ? 0 : (p.base.dim || 1); }; sp.appendChild(d); }); }
@@ -105,7 +137,7 @@ function renderPropInsp() {
 function newGroup() {
   const sel = propById(UI.selProp);
   const name = prompt("Group name:", "Group " + (SHOW.groups.length + 1)); if (!name) return;
-  SHOW.groups.push({ id: uid("g"), name, propIds: sel ? [sel.id] : [] }); renderGroups(); refreshTrackSidebar();
+  SHOW.groups.push({ id: uid("g"), name: uniqueName(name.trim(), SHOW.groups), propIds: sel ? [sel.id] : [] }); renderGroups(); refreshTrackSidebar();
 }
 function renderGroups() {
   const box = byId("groupList");
@@ -113,7 +145,7 @@ function renderGroups() {
   box.className = ""; box.innerHTML = "";
   SHOW.groups.forEach((g) => {
     const d = document.createElement("div"); d.style.margin = "6px 0";
-    d.innerHTML = `<div class="item"><b style="flex:1">${g.name}</b><button class="sm" data-add>+ sel</button><button class="sm" data-del>✕</button></div>`;
+    d.innerHTML = `<div class="item"><b style="flex:1">${esc(g.name)}</b><button class="sm" data-add>+ sel</button><button class="sm" data-del>✕</button></div>`;
     const chips = document.createElement("div");
     SHOW.props.forEach((p) => { const c = document.createElement("span"); c.className = "chip" + (g.propIds.includes(p.id) ? " on" : "");
       c.textContent = p.name; c.onclick = () => { g.propIds = g.propIds.includes(p.id) ? g.propIds.filter((i) => i !== p.id) : [...g.propIds, p.id]; renderGroups(); }; chips.appendChild(c); });
@@ -137,10 +169,18 @@ function evalLayerState(layer, t) {
   o.motion = a.state.motion; o.shutter = a.state.shutter; o.laser.mode = a.state.laser.mode;
   return o;
 }
+// "top"/"add" layers set the whole look; the others only change one aspect of whatever is below.
+const ASPECT = {
+  color: (d, s) => { d.r = s.r; d.g = s.g; d.b = s.b; d.w = s.w; },
+  move: (d, s) => { d.pan = s.pan; d.tilt = s.tilt; if (s.motion) d.motion = s.motion; },
+  fx: (d, s) => { d.dim *= s.dim; d.strobe = Math.max(d.strobe || 0, s.strobe || 0); },
+};
+const BLENDS = [["normal", "top"], ["add", "add"], ["color", "colour"], ["move", "move"], ["fx", "fx"]];
 function composite(dst, src, blend) {
   if (blend === "add") { dst.r = Math.min(255, dst.r + src.r); dst.g = Math.min(255, dst.g + src.g);
     dst.b = Math.min(255, dst.b + src.b); dst.w = Math.min(255, dst.w + src.w); dst.dim = Math.max(dst.dim, src.dim);
     if (src.motion) dst.motion = src.motion; return dst; }
+  if (ASPECT[blend]) { ASPECT[blend](dst, src); return dst; }
   return clone(src);                              // normal = top layer wins (LTP)
 }
 function resolveTarget(target) {
@@ -148,11 +188,13 @@ function resolveTarget(target) {
   const p = propByName(target.ref); return p ? [p.id] : [];
 }
 function evalPropState(prop, t) {
-  let st = clone(prop.base);
+  let st = clone(prop.base); const aspects = [];
   for (const track of SEQ.tracks) {
     if (!resolveTarget(track.target).includes(prop.id)) continue;
-    for (const layer of track.layers) { if (!layer.on) continue; const ls = evalLayerState(layer, t); if (ls) st = composite(st, ls, layer.blend); }
+    for (const layer of track.layers) { if (!layer.on) continue; const ls = evalLayerState(layer, t); if (!ls) continue;
+      if (ASPECT[layer.blend]) aspects.push([ls, layer.blend]); else st = composite(st, ls, layer.blend); }
   }
+  for (const [ls, blend] of aspects) composite(st, ls, blend);      // effects apply over every base look
   return st;
 }
 function motionOffset(m, t, idx) {
@@ -166,10 +208,14 @@ function motionOffset(m, t, idx) {
 function propEval(prop, t, idx) {
   const s = evalPropState(prop, t); const [mx, my] = motionOffset(s.motion, t, idx);
   const pan = clamp(s.pan + mx, 0, 1), tilt = clamp(s.tilt + my, 0, 1);
-  const buf = new Array(prop.channels.length).fill(0), col = [s.r * s.dim, s.g * s.dim, s.b * s.dim];
+  // fixtures without their own strobe channel flash in software
+  let dim = s.dim;
+  if (s.strobe > 0 && !prop.channels.some((c) => c.role === "strobe") && (t * (2 + s.strobe * 8)) % 1 >= .5) dim = 0;
+  const buf = new Array(prop.channels.length).fill(0), col = [s.r * dim, s.g * dim, s.b * dim];
   prop.channels.forEach((c, i) => { let v = 0; switch (c.role) {
     case "red": v = col[0]; break; case "green": v = col[1]; break; case "blue": v = col[2]; break;
-    case "white": v = s.w * s.dim; break; case "dimmer": v = s.dim * 255; break;
+    case "white": v = s.w * dim; break; case "dimmer": v = dim * 255; break;
+    case "strobe": v = (s.strobe || 0) * 255; break;
     case "shutter": v = s.shutter ? (c.default || 255) : 0; break;
     case "pan": v = (pan * 65535) >> 8; break; case "pan_fine": v = (pan * 65535) & 255; break;
     case "tilt": v = (tilt * 65535) >> 8; break; case "tilt_fine": v = (tilt * 65535) & 255; break;
@@ -183,36 +229,49 @@ function propEval(prop, t, idx) {
 }
 function buildControllerBuffers(t) {
   const map = {};
+  const buffer = (c, universe) => (map[c.id + ":" + universe] = map[c.id + ":" + universe] || { c, universe, d: new Array(512).fill(0) });
   SHOW.props.forEach((prop, idx) => { const c = ctrlById(prop.controllerId); if (!c) return;
-    if (!map[c.id]) map[c.id] = { c, d: new Array(512).fill(0) };
-    propEval(prop, t, idx).buf.forEach((v, i) => { const ch = prop.address - 1 + i; if (ch < 512) map[c.id].d[ch] = v; }); });
+    const d = buffer(c, prop.universe).d;
+    propEval(prop, t, idx).buf.forEach((v, i) => { const ch = prop.address - 1 + i; if (ch < 512) d[ch] = v; }); });
   return map;
 }
 
 /* ---------------- live output ---------------- */
-async function sendLive(t) {
-  const map = buildControllerBuffers(t), groups = {};
-  for (const id in map) { const { c, d } = map[id]; const key = c.proto + "|" + (c.ip || "") ;
-    (groups[key] = groups[key] || { proto: c.proto, ip: c.ip || null, universes: [] }).universes.push({ u: c.universe, d }); }
-  for (const key in groups) { try { await fetch("/api/dmx", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(groups[key]) }); } catch (e) {} }
+// all DMX posts run one after another, so a late frame can never relight a rig after blackout
+let _dmxChain = Promise.resolve(), _dmxQueued = false;
+function sendUniverses(map) {
+  const groups = {};
+  for (const id in map) { const { c, universe, d } = map[id]; const key = c.proto + "|" + (c.ip || "");
+    (groups[key] = groups[key] || { proto: c.proto, ip: c.ip || null, universes: [] }).universes.push({ u: universe, d }); }
+  return Promise.all(Object.values(groups).map((g) => postJSON("/api/dmx", g).catch(() => {})));
+}
+function sendLive(t) {
+  UI.lastSend = performance.now();
+  if (UI.showLive || _dmxQueued) return _dmxChain;       // the server drives DMX during Play Show
+  _dmxQueued = true;
+  return (_dmxChain = _dmxChain.then(() => { _dmxQueued = false; if (UI.live && !UI.showLive) return sendUniverses(buildControllerBuffers(UI.t)); }));
 }
 function setLive(on) { UI.live = on; const b = byId("live"); b.classList.toggle("on", on); b.textContent = on ? "■ Live" : "● Go Live";
   const s = byId("status"); s.textContent = on ? "LIVE" : "idle"; s.classList.toggle("live", on);
   if (on) sendLive(UI.t); else blackout(); }
-function blackout() { SHOW.controllers.forEach((c) => fetch("/api/dmx", { method: "POST", headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ proto: c.proto, ip: c.ip || null, universes: [{ u: c.universe, d: new Array(512).fill(0) }] }) }).catch(() => {})); }
+function blackout() {
+  const map = buildControllerBuffers(UI.t);
+  SHOW.controllers.forEach((c) => { map[c.id + ":" + c.universe] = map[c.id + ":" + c.universe] || { c, universe: c.universe }; });
+  for (const id in map) map[id].d = new Array(512).fill(0);
+  return (_dmxChain = _dmxChain.then(() => sendUniverses(map)));
+}
 
 /* ---------------- unified show: DMX + laser, one clock, time-locked ---------------- */
-// Render the DMX sequence to per-frame {universe: [512 bytes]} for the server show player.
+// Render the DMX sequence to per-frame {output: [512 bytes]} for the server show player.
 function renderShowDmx() {
-  const n = Math.round(SEQ.dur * SEQ.fps), frames = [];
+  const n = Math.round(SEQ.dur * SEQ.fps), frames = [], outputs = {};
   for (let i = 0; i < n; i++) {
     const map = buildControllerBuffers(i / SEQ.fps), frame = {};
-    for (const id in map) { const { c, d } = map[id]; frame[String(c.universe)] = d.slice(0, 512); }
+    for (const id in map) { const { c, universe, d } = map[id]; frame[id] = d;
+      outputs[id] = { proto: c.proto, ip: c.ip || null, universe }; }
     frames.push(frame);
   }
-  const c0 = SHOW.controllers[0] || { proto: "sacn", ip: null };
-  return { dmx_frames: frames, dmx_out: { proto: c0.proto, ip: c0.ip || null } };
+  return { dmx_frames: Object.keys(outputs).length ? frames : [], dmx_out: { outputs } };
 }
 // Render the laser timeline (carried in SEQ.laser) to per-frame point-lists, one entry per DAC.
 // Every zone with an IP becomes its own Ether Dream output; zones sharing an IP are merged
@@ -232,17 +291,37 @@ function renderShowLasers() {
 }
 // Back-compat single-DAC helper (first lit zone) — kept for any caller expecting one.
 function renderShowLaser() { return renderShowLasers()[0] || null; }
+let _showPoll = null;
+function showEnded(msg) {
+  if (!UI.showLive) return;
+  UI.showLive = false; clearInterval(_showPoll);
+  const b = byId("showplay"); b.classList.remove("on"); b.textContent = "▶ Play Show";
+  byId("status").textContent = UI.live ? "LIVE" : "idle"; byId("status").classList.toggle("live", UI.live);
+  setPlaying(false); if (UI.live) sendLive(UI.t);
+  if (msg) toast(msg, 6000);
+}
 async function playShow() {
-  if (UI.showLive) { await fetch("/api/show/stop", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
-    UI.showLive = false; const b = byId("showplay"); b.classList.remove("on"); b.textContent = "▶ Play Show"; byId("status").textContent = "idle"; return; }
+  if (UI.showLive) { showEnded(); await postJSON("/api/show/stop", {}).catch(() => {}); return; }
   const dmx = renderShowDmx(), lasers = renderShowLasers();
   if (!dmx.dmx_frames.length && !lasers.length) return toast("Nothing to play — add fixtures or a laser timeline");
+  setPlaying(false);
   const body = { dur: SEQ.dur, fps: SEQ.fps, dmx_frames: dmx.dmx_frames, dmx_out: dmx.dmx_out, lasers };
   try {
-    const j = await (await fetch("/api/show/play", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
-    if (j.error) return toast("Show error: " + j.error, 5000);
+    await _dmxChain;
+    const j = await (await postJSON("/api/show/play", body)).json();
+    if (!j.playing) return toast("Show error: " + (j.error || "could not start"), 5000);
     UI.showLive = true; const b = byId("showplay"); b.classList.add("on"); b.textContent = "■ Stop Show";
     byId("status").textContent = "SHOW"; byId("status").classList.add("live");
+    // song + playhead join at the hardware's current position
+    UI.t = clamp(Date.now() / 1000 - j.t0, 0, SEQ.dur); setPlaying(true);
+    let warned = "";
+    _showPoll = setInterval(async () => {
+      try { const st = await (await postJSON("/api/show/status", {})).json();
+        const err = st.error || (st.lasers || []).map((l) => l.error).filter(Boolean)[0];
+        if (!st.playing) showEnded(err ? "Show stopped: " + err : "Show finished");
+        else if (err && err !== warned) { warned = err; toast("Show problem: " + err, 6000); }
+      } catch (e) { showEnded("Lost contact with the WLI Studio server"); }
+    }, 1000);
     const parts = [`${dmx.dmx_frames.length} DMX frames`];
     if (lasers.length) parts.push(`${lasers.length} laser DAC${lasers.length > 1 ? "s" : ""} (${lasers.map((l) => l.ip).join(", ")})`);
     toast("Playing show (time-locked): " + parts.join(" + "), 5000);
@@ -257,7 +336,7 @@ function syncShow(t) {
   const now = (window.performance ? performance.now() : Date.now());
   if (now - _lastShowSync < 220) return;
   _lastShowSync = now;
-  fetch("/api/show/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ t }) }).catch(() => {});
+  postJSON("/api/show/sync", { t }).catch(() => {});
 }
 
 /* ---------------- stage (patch preview) ---------------- */
@@ -305,10 +384,10 @@ function refreshTrackSidebar() {
   SHOW.props.forEach((p) => { const b = document.createElement("button"); b.className = "addbtn"; b.textContent = p.name;
     b.onclick = () => addTrack("prop", p.name); pb.appendChild(b); });
 }
+const newLayer = (name, blend = "normal") => ({ id: uid("l"), name, on: true, blend, keys: [] });
 function addTrack(type, ref) {
-  let tr = SEQ.tracks.find((t) => t.target.type === type && t.target.ref === ref);
-  if (!tr) { tr = { id: uid("t"), target: { type, ref }, layers: [{ id: uid("l"), name: "Base", on: true, blend: "normal", keys: [] }] };
-    SEQ.tracks.push(tr); }
+  const tr = getTrack(type, ref);
+  if (!tr.layers.length) tr.layers.push(newLayer("Base"));
   UI.selTrack = tr.id; UI.selLayer = tr.layers[0].id; UI.layerEdit = defaultState();
   renderTrackInsp(); drawTimeline();
 }
@@ -319,7 +398,7 @@ function renderTrackInsp() {
   if (!t) { box.className = "empty"; box.textContent = "Add or pick a track."; byId("selinfo").textContent = "no track"; return; }
   box.className = "";
   byId("selinfo").textContent = `${t.target.type}: ${t.target.ref}`;
-  let h = `<div class="field"><b>${t.target.type === "group" ? "▣ " : ""}${t.target.ref}</b><button class="sm" id="tDel">remove</button></div>`;
+  let h = `<div class="field"><b>${t.target.type === "group" ? "▣ " : ""}${esc(t.target.ref)}</b><button class="sm" id="tDel">remove</button></div>`;
   h += `<div class="kbd" style="margin:4px 0">Layers (top = wins)</div><div id="layers"></div>`;
   h += `<button class="sm" id="addLayer" style="width:100%;margin-top:5px">+ Layer</button>`;
   box.innerHTML = h;
@@ -328,8 +407,8 @@ function renderTrackInsp() {
     t.layers.push(l); UI.selLayer = l.id; UI.layerEdit = defaultState(); renderTrackInsp(); drawTimeline(); };
   const lb = byId("layers");
   t.layers.slice().reverse().forEach((l) => { const d = document.createElement("div"); d.className = "layer" + (l.id === UI.selLayer ? " sel" : "");
-    d.innerHTML = `<input type="checkbox" ${l.on ? "checked" : ""} title="enable"><span class="nm">${l.name}</span>
-      <select title="blend"><option value="normal"${l.blend === "normal" ? " selected" : ""}>top</option><option value="add"${l.blend === "add" ? " selected" : ""}>add</option></select>
+    d.innerHTML = `<input type="checkbox" ${l.on ? "checked" : ""} title="enable"><span class="nm">${esc(l.name)}</span>
+      <select title="blend: top/add set the whole look; colour, move and fx (dimmer + strobe) change only that over the layers below">${BLENDS.map(([v, n]) => `<option value="${v}"${l.blend === v ? " selected" : ""}>${n}</option>`).join("")}</select>
       <span class="tag">${l.keys.length}k</span><button data-up title="raise">▲</button><button data-dn title="lower">▼</button><button data-x>✕</button>`;
     d.querySelector("input").onchange = (e) => { l.on = e.target.checked; };
     d.querySelector(".nm").onclick = () => { UI.selLayer = l.id; UI.layerEdit = defaultState(); renderTrackInsp(); drawTimeline(); };
@@ -361,12 +440,12 @@ async function autoGeneratePresets() {
       // merge auto-groups into SHOW.groups (by name) + remember members for effects
       AUTO.groupMembers = {};
       (j.groups || []).forEach((g) => {
-        AUTO.groupMembers[g.id] = g.propIds;
+        AUTO.groupMembers[g.id] = g.propIds.slice();
         const ex = SHOW.groups.find((x) => x.name === g.name);
         if (ex) ex.propIds = g.propIds; else SHOW.groups.push({ id: uid("g"), name: g.name, propIds: g.propIds.slice() });
       });
       AUTO.effects = j.effects || [];
-      renderGroups && renderGroups();
+      renderGroups(); refreshTrackSidebar();
       return SHOW.presets;
     }
   } catch (e) { /* fall back to local generation below */ }
@@ -381,8 +460,7 @@ async function applyGroupEffect(effect) {
   const members = (AUTO.groupMembers[effect.group] || []).filter((id) => propById(id));
   if (!members.length) return toast("No fixtures in " + effect.groupName);
   const pos = {}; members.forEach((id) => { const p = propById(id); if (p) pos[id] = [p.x, p.y]; });
-  const j = await (await fetch("/api/presets/effect", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: effect.type, members, dur: SEQ.dur, bpm: SEQ.bpm, pos }) })).json();
+  const j = await (await postJSON("/api/presets/effect", { type: effect.type, members, dur: SEQ.dur, bpm: SEQ.bpm, pos })).json();
   if (!j.ok) return toast("Effect failed");
   const layerName = effect.groupName + " · " + effect.name;
   let nTracks = 0, nKeys = 0;
@@ -390,14 +468,15 @@ async function applyGroupEffect(effect) {
     const p = propById(pid); if (!p) continue;
     const tr = getTrack("prop", p.name);
     tr.layers = tr.layers.filter((l) => l.name !== layerName);        // idempotent re-apply
-    const layer = { id: uid("l"), name: layerName, on: true, blend: "normal", keys: [] };
+    const blend = { Rainbow: "color", "Fan Out": "move", Symmetry: "move" }[effect.type] || "fx";
+    const layer = newLayer(layerName, blend);
     j.keys[pid].forEach((kf) => { const st = Object.assign(defaultState(), kf.patch);
       if (kf.patch.laser) st.laser = Object.assign(defaultState().laser, kf.patch.laser);
       layer.keys.push({ t: +kf.t, state: st }); });
     layer.keys.sort((a, b) => a.t - b.t);
     tr.layers.push(layer); nTracks++; nKeys += layer.keys.length;
   }
-  refreshTrackSidebar && refreshTrackSidebar(); drawTimeline && drawTimeline();
+  refreshTrackSidebar(); renderTrackInsp(); drawTimeline(); commit();
   toast(`Applied "${effect.name}" to ${nTracks} fixtures · ${nKeys} keyframes`, 5000);
 }
 function renderGroupFx() {
@@ -405,7 +484,7 @@ function renderGroupFx() {
   if (!AUTO.effects.length) { box.innerHTML = '<span class="kbd" style="color:var(--soft)">generate first</span>'; return; }
   box.innerHTML = "";
   AUTO.effects.forEach((e) => { const b = document.createElement("button"); b.className = "sm";
-    b.textContent = e.name; b.title = e.groupName + " → " + e.name + " (writes keyframes)";
+    b.textContent = e.name + (AUTO.effects.filter((x) => x.name === e.name).length > 1 ? " · " + e.groupName.replace(/^All /, "") : ""); b.title = e.groupName + " → " + e.name + " (writes keyframes)";
     b.onclick = () => applyGroupEffect(e); box.appendChild(b); });
 }
 function autoGeneratePresetsLocal() {
@@ -451,50 +530,72 @@ function renderPresets() {
 
 /* ---------------- timeline ---------------- */
 const tl = byId("timeline"), tx = tl.getContext("2d"); const AX = 120;
-function tlGeo() { const [W, H, d] = sizeCanvas(tl); const rows = Math.max(1, SEQ.tracks.length); const rh = Math.min(40, (H - 24) / rows); return { W, H, d, rows, rh, top: 24 }; }
+let tlScroll = 0;
+function tlGeo() { const [W, H, d] = sizeCanvas(tl); const rows = Math.max(1, SEQ.tracks.length); const rh = clamp((H - 24) / rows, 20, 40);
+  tlScroll = clamp(tlScroll, 0, Math.max(0, rows * rh - (H - 24))); return { W, H, d, rows, rh, top: 24 }; }
+const rowAt = (y, g) => (y < g.top ? -1 : Math.floor((y - g.top + tlScroll) / g.rh));
+tl.addEventListener("wheel", (e) => { const g = tlGeo(); if (g.rows * g.rh <= g.H - g.top) return; e.preventDefault(); tlScroll += e.deltaY; drawTimeline(); }, { passive: false });
 const t2x = (t, W) => AX + (t / SEQ.dur) * (W - AX - 10);
 const x2t = (x, W) => clamp((x - AX) / (W - AX - 10) * SEQ.dur, 0, SEQ.dur);
 function drawTimeline() {
   const g = tlGeo(); tx.setTransform(g.d, 0, 0, g.d, 0, 0); tx.clearRect(0, 0, g.W, g.H);
-  if (UI.audio && UI.audio.wave) { tx.fillStyle = "rgba(79,208,224,.14)"; const wv = UI.audio.wave, n = wv.length;
-    for (let i = 0; i < n; i++) { const x = t2x(i / n * SEQ.dur, g.W), h = wv[i] * (g.H - g.top); tx.fillRect(x, g.top + (g.H - g.top - h) / 2, Math.max(1, (g.W - AX) / n), h); } }
+  if (UI.audio && UI.audio.wave) { tx.fillStyle = "rgba(79,208,224,.14)"; const wv = UI.audio.wave, n = wv.length, len = UI.audio.buf.duration;
+    for (let i = 0; i < n && i / n * len <= SEQ.dur; i++) { const x = t2x(i / n * len, g.W), h = wv[i] * (g.H - g.top); tx.fillRect(x, g.top + (g.H - g.top - h) / 2, Math.max(1, t2x(len / n, g.W) - AX), h); } }
   const beat = 60 / SEQ.bpm; tx.strokeStyle = "#232a36"; tx.fillStyle = "#6b7280"; tx.font = "9px 'IBM Plex Mono',monospace"; tx.textAlign = "center";
-  for (let t = 0, i = 0; t <= SEQ.dur + 1e-3; t += beat, i++) { const x = t2x(t, g.W); tx.globalAlpha = i % 4 === 0 ? .85 : .35; tx.beginPath(); tx.moveTo(x, g.top - 4); tx.lineTo(x, g.H); tx.stroke();
-    if (i % 4 === 0) tx.fillText(fmtTC(t), x, 11); } tx.globalAlpha = 1;
-  SEQ.tracks.forEach((tr, idx) => { const y = g.top + idx * g.rh; tx.fillStyle = idx % 2 ? "#141821" : "#171b25"; tx.fillRect(0, y, g.W, g.rh);
+  const perBar = Math.max(1, (t2x(beat * 4, g.W) - AX));             // px between bar lines
+  const every = Math.max(1, Math.ceil(72 / perBar));                  // label every Nth bar so text never collides
+  for (let i = 0; i * beat <= SEQ.dur + 1e-3; i++) { const t = i * beat, x = t2x(t, g.W), bar = i % 4 === 0;
+    if (!bar && perBar < 24) continue;
+    tx.globalAlpha = bar ? .85 : .35; tx.beginPath(); tx.moveTo(x, g.top - 4); tx.lineTo(x, g.H); tx.stroke();
+    if (bar && (i / 4) % every === 0 && x < g.W - 30) { tx.textAlign = i ? "center" : "left"; tx.fillText(fmtTC(t), i ? x : x + 3, 11); } } tx.globalAlpha = 1;
+  tx.save(); tx.beginPath(); tx.rect(0, g.top, g.W, g.H - g.top); tx.clip();
+  SEQ.tracks.forEach((tr, idx) => { const y = g.top + idx * g.rh - tlScroll; if (y > g.H || y + g.rh < g.top) return;
+    tx.fillStyle = idx % 2 ? "rgba(20,24,33,.85)" : "rgba(23,27,37,.85)"; tx.fillRect(0, y, g.W, g.rh);
     tx.fillStyle = tr.id === UI.selTrack ? "#f0a84a" : "#cfd6e2"; tx.textAlign = "left"; tx.font = "10px 'IBM Plex Mono',monospace";
-    tx.fillText((tr.target.type === "group" ? "▣ " : "") + tr.target.ref.slice(0, 14), 7, y + g.rh / 2 + 3);
+    tx.fillText((tr.target.type === "group" ? "▣ " : "") + tr.target.ref.slice(0, 16), 7, y + g.rh / 2 + 3);
     tr.layers.forEach((l) => { const sel = l.id === UI.selLayer; l.keys.forEach((kf) => { const x = t2x(kf.t, g.W), cy = y + g.rh / 2, [r, gg, b] = stCol(kf.state);
       tx.globalAlpha = sel ? 1 : .4; tx.fillStyle = `rgb(${r},${gg},${b})`; tx.strokeStyle = sel ? "#fff" : "#555"; tx.lineWidth = 1;
       tx.beginPath(); tx.moveTo(x, cy - 5); tx.lineTo(x + 5, cy); tx.lineTo(x, cy + 5); tx.lineTo(x - 5, cy); tx.closePath(); tx.fill(); tx.stroke(); }); }); tx.globalAlpha = 1;
     tx.strokeStyle = "#232a36"; tx.beginPath(); tx.moveTo(0, y + g.rh); tx.lineTo(g.W, y + g.rh); tx.stroke(); });
+  tx.restore();
   tx.strokeStyle = "#2a303c"; tx.beginPath(); tx.moveTo(AX, 0); tx.lineTo(AX, g.H); tx.stroke();
   const px = t2x(UI.t, g.W); tx.strokeStyle = "#f0a84a"; tx.lineWidth = 1.5; tx.beginPath(); tx.moveTo(px, 0); tx.lineTo(px, g.H); tx.stroke();
   tx.fillStyle = "#f0a84a"; tx.beginPath(); tx.moveTo(px - 4, 0); tx.lineTo(px + 4, 0); tx.lineTo(px, 6); tx.closePath(); tx.fill();
 }
 function stCol(s) { return [s.r * s.dim, s.g * s.dim, s.b * s.dim].map((v) => clamp(Math.round(v), 0, 255)); }
+function pickTrack(tr) { UI.selTrack = tr.id; if (!tr.layers.find((l) => l.id === UI.selLayer)) UI.selLayer = (tr.layers[0] || {}).id; renderTrackInsp(); }
 tl.addEventListener("pointerdown", (e) => { const r = tl.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, g = tlGeo();
-  if (x < AX) { const idx = Math.floor((y - g.top) / g.rh); if (SEQ.tracks[idx]) { UI.selTrack = SEQ.tracks[idx].id; UI.selLayer = (SEQ.tracks[idx].layers[0] || {}).id; UI.layerEdit = defaultState(); renderTrackInsp(); } return; }
-  const idx = Math.floor((y - g.top) / g.rh); if (SEQ.tracks[idx]) { UI.selTrack = SEQ.tracks[idx].id; if (!SEQ.tracks[idx].layers.find((l) => l.id === UI.selLayer)) UI.selLayer = (SEQ.tracks[idx].layers[0] || {}).id; renderTrackInsp(); }
-  const l = selLayer(); if (l) for (const kf of l.keys) if (Math.abs(t2x(kf.t, g.W) - x) < 7) { UI.t = kf.t; UI.layerEdit = clone(kf.state); updateClock(); if (UI.live) sendLive(UI.t); return; }
-  UI.t = x2t(x, g.W); updateClock(); if (UI.live) sendLive(UI.t); });
-tl.addEventListener("dblclick", (e) => { const r = tl.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, g = tlGeo(), idx = Math.floor((y - g.top) / g.rh);
-  if (!SEQ.tracks[idx] || x < AX) return; UI.selTrack = SEQ.tracks[idx].id; if (!selLayer()) UI.selLayer = (SEQ.tracks[idx].layers[0] || {}).id; UI.t = x2t(x, g.W); keyLayer(); });
+  const tr = SEQ.tracks[rowAt(y, g)];
+  if (x < AX) { if (tr) { UI.layerEdit = defaultState(); pickTrack(tr); } return; }
+  if (tr) pickTrack(tr);
+  const l = tr && selLayer(); if (l) for (const kf of l.keys) if (Math.abs(t2x(kf.t, g.W) - x) < 7) { UI.layerEdit = clone(kf.state); seek(kf.t); return; }
+  seek(x2t(x, g.W)); });
+tl.addEventListener("dblclick", (e) => { const r = tl.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, g = tlGeo(), tr = SEQ.tracks[rowAt(y, g)];
+  if (!tr || x < AX) return; pickTrack(tr); seek(x2t(x, g.W)); keyLayer(); });
 
 /* ---------------- transport + timecode + audio ---------------- */
 function fmtTC(t) { const f = SEQ.fps || 30, tot = Math.max(0, t); const hh = Math.floor(tot / 3600), mm = Math.floor(tot % 3600 / 60), ss = Math.floor(tot % 60), ff = Math.floor((tot - Math.floor(tot)) * f);
   return [hh, mm, ss, ff].map((n) => String(n).padStart(2, "0")).join(":"); }
 function updateClock() { byId("clock").textContent = fmtTC(UI.t); }
+function stopSong() { const A = UI.audio; if (A && A.src) { try { A.src.stop(); } catch (e) {} A.src = null; } }
+function startSong() { stopSong(); const A = UI.audio; if (!A || !A.buf || UI.t >= A.buf.duration) return;
+  A.ctx.resume(); A.src = A.ctx.createBufferSource(); A.src.buffer = A.buf; A.src.connect(A.ctx.destination); A.startCtx = A.ctx.currentTime; A.startOff = UI.t; A.src.start(0, UI.t); }
+function setPlaying(on) { UI.playing = on; byId("play").textContent = on ? "■ Stop" : "▶ Play"; byId("play").classList.toggle("on", on);
+  if (on) startSong(); else stopSong(); }
+// every jump of the playhead goes through here so the song and the hardware follow it
+function seek(t) { UI.t = clamp(t, 0, SEQ.dur); if (UI.playing) startSong(); updateClock(); syncShow(UI.t); if (UI.live) sendLive(UI.t); }
+// external timecode arrives many times a second: only restart the song when it has really drifted
+function chase(t) { t = clamp(t, 0, SEQ.dur); const drift = Math.abs(t - UI.t); UI.t = t; if (UI.playing && drift > .2) startSong(); updateClock(); syncShow(t); if (UI.live) sendLive(t); }
 
 /* ---- cross-page transport sync (Sequencer ↔ Laser Timeline preview) ----
    A page that is playing leads; paused pages follow its playhead. Position-only, throttled. */
 // ---- embedded laser-timeline bridge: the Sequencer's ◇ Laser panel edits SEQ.laser live ----
 function laserFrameWin() { const f = byId("laserFrame"); return f && f.contentWindow; }
-function pushLaserToFrame() { const w = laserFrameWin(); if (w) { w.postMessage({ type: "wli_load_laser", lz: SEQ.laser || null }, "*");
-  w.postMessage({ type: "wli_set_dur", dur: SEQ.dur, fps: SEQ.fps }, "*"); } }
-window.addEventListener("message", (ev) => { const m = ev.data; if (!m || !m.type) return;
+function pushLaserToFrame() { const w = laserFrameWin(); if (w) { w.postMessage({ type: "wli_load_laser", lz: SEQ.laser || null }, location.origin);
+  w.postMessage({ type: "wli_set_dur", dur: SEQ.dur, fps: SEQ.fps }, location.origin); } }
+window.addEventListener("message", (ev) => { const m = ev.data; if (!m || !m.type || ev.origin !== location.origin || ev.source !== laserFrameWin()) return;
   if (m.type === "wli_laser_ready") pushLaserToFrame();            // panel booted → hand it the show's laser data
-  else if (m.type === "wli_laser_data") { SEQ.laser = m.lz; }      // panel edited → unify into the show (Save + Play Show use it)
+  else if (m.type === "wli_laser_data") { SEQ.laser = m.lz; commitSoon(); }   // panel edited → unify into the show (Save + Play Show use it)
 });
 
 const XPORT = ("BroadcastChannel" in window) ? new BroadcastChannel("wli_xport") : null;
@@ -504,55 +605,96 @@ function xbroadcast() { if (!XPORT) return; const now = performance.now(); if (n
 if (XPORT) XPORT.onmessage = (e) => { const m = e.data; if (!m || m.src === "seq" || UI.playing) return;  // ignore own echo + while I lead
   UI.t = clamp(m.t, 0, SEQ.dur); _xportPrevT = UI.t; updateClock();
   if (UI.live) sendLive(UI.t); if (UI.tab === "patch") drawStage(UI.t); else drawTimeline(); };
-function togglePlay() { UI.playing = !UI.playing; byId("play").textContent = UI.playing ? "■ Stop" : "▶ Play"; byId("play").classList.toggle("on", UI.playing);
-  const A = UI.audio; if (A && A.buf) { if (UI.playing) { A.ctx.resume(); A.src = A.ctx.createBufferSource(); A.src.buffer = A.buf; A.src.connect(A.ctx.destination); A.startCtx = A.ctx.currentTime; A.startOff = UI.t; A.src.start(0, UI.t); }
-    else if (A.src) { try { A.src.stop(); } catch (e) {} A.src = null; } } }
+function togglePlay() { if (UI.showLive) return playShow(); setPlaying(!UI.playing); }
 function loadAudio(file) { const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return; const ctx = new AC();
   file.arrayBuffer().then((ab) => ctx.decodeAudioData(ab)).then((buf) => { const ch = buf.getChannelData(0), bins = 900, wave = new Float32Array(bins), step = Math.floor(ch.length / bins) || 1;
     for (let i = 0; i < bins; i++) { let m = 0; for (let j = 0; j < step; j++) { const v = Math.abs(ch[i * step + j] || 0); if (v > m) m = v; } wave[i] = m; }
-    UI.audio = { ctx, buf, wave, src: null, startCtx: 0, startOff: 0 }; SEQ.dur = Math.ceil(buf.duration); byId("dur").value = SEQ.dur; drawTimeline(); toast("Loaded audio · " + SEQ.dur + "s"); })
-    .catch(() => toast("Could not decode audio")); }
+    stopSong(); if (UI.audio) UI.audio.ctx.close();
+    UI.audio = { ctx, buf, wave, src: null, startCtx: 0, startOff: 0 }; setDur(Math.ceil(buf.duration)); byId("dur").value = SEQ.dur; if (UI.playing) startSong(); drawTimeline(); commit(); toast("Loaded audio · " + SEQ.dur + "s"); })
+    .catch(() => { ctx.close(); toast("Could not decode audio"); }); }
+function setDur(d) { SEQ.dur = clamp(d, 2, 1800); const w = laserFrameWin(); if (w) w.postMessage({ type: "wli_set_dur", dur: SEQ.dur, fps: SEQ.fps }, location.origin); }
 let lastRAF = 0;
-function loop(ts) { const dt = (ts - lastRAF) / 1000; lastRAF = ts;
+function advance(ts) { const dt = Math.max(0, ts - lastRAF) / 1000; lastRAF = ts;
   if (UI.playing) { const A = UI.audio; if (A && A.buf && A.src) UI.t = A.startOff + (A.ctx.currentTime - A.startCtx); else UI.t += dt;
-    if (UI.t >= SEQ.dur) { UI.t = 0; if (A && A.src) { try { A.src.stop(); } catch (e) {} A.src = A.ctx.createBufferSource(); A.src.buffer = A.buf; A.src.connect(A.ctx.destination); A.startCtx = A.ctx.currentTime; A.startOff = 0; A.src.start(0, 0); } }
-    updateClock(); if (UI.live && ts - UI.lastSend > 33) { UI.lastSend = ts; sendLive(UI.t); } }
+    if (UI.t >= SEQ.dur) { UI.t = UI.showLive ? SEQ.dur : 0; if (!UI.showLive) startSong(); }
+    updateClock(); if (UI.live && ts - UI.lastSend > 30) sendLive(UI.t); } }
+function loop(ts) { advance(ts);
   if (UI.tab === "patch") drawStage(UI.t); else drawTimeline();
   if (XPORT && (UI.playing || UI.t !== _xportPrevT)) { _xportPrevT = UI.t; xbroadcast(); }   // publish playhead to other pages
   requestAnimationFrame(loop); }
 
 /* ---------------- persistence ---------------- */
+const showList = (names, label) => `<option value="">${label}</option>` + names.map((n) => `<option>${esc(n)}</option>`).join("");
 function showData() { return { name: byId("showName").value, controllers: SHOW.controllers,
-  props: SHOW.props.map((p) => ({ key: p.key, name: p.name, x: p.x, y: p.y, controllerId: p.controllerId, universe: p.universe, address: p.address, base: p.base })),
-  groups: SHOW.groups, presets: SHOW.presets }; }
+  props: SHOW.props.map((p) => ({ key: p.key, name: p.name, x: p.x, y: p.y, controllerId: p.controllerId, universe: p.universe, address: p.address, base: p.base, caps: p.caps, channels: p.channels })),
+  groups: SHOW.groups.map((g) => ({ name: g.name, id: g.id, members: g.propIds.map((i) => SHOW.props.findIndex((p) => p.id === i)).filter((i) => i >= 0) })), presets: SHOW.presets }; }
+async function saveNamed(url, name, data, what) {
+  try { const j = await (await postJSON(url, { name, data })).json();
+    if (j.ok) { toast(what + " saved: " + name); return true; } toast("Not saved: " + (j.error || "server error"), 6000); }
+  catch (e) { toast("Not saved — is the WLI Studio server still running?", 6000); }
+  return false;
+}
 async function saveShow() { const name = byId("showName").value.trim(); if (!name) return; SHOW.name = name;
-  await fetch("/api/show", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, data: showData() }) }); listShows(); toast("Show saved: " + name); }
-function loadShowData(d) { SHOW = { name: d.name || "untitled", controllers: d.controllers || [], groups: d.groups || [], presets: d.presets || [],
-    props: (d.props || []).map((p) => { const pr = profile(p.key) || profile("generic16"); return { id: uid("p"), key: p.key, name: p.name, x: p.x, y: p.y, controllerId: p.controllerId, universe: p.universe, address: p.address, caps: pr.caps || {}, channels: pr.channels, base: p.base || defaultState() }; }) };
-  if (!SHOW.controllers.length) addController(); byId("showName").value = SHOW.name; UI.selProp = null;
-  renderControllers(); renderPatch(); renderPropInsp(); renderGroups(); refreshTrackSidebar(); }
-async function listShows() { const j = await (await fetch("/api/shows")).json(); byId("loadShow").innerHTML = '<option value="">Load show…</option>' + j.shows.map((n) => `<option>${n}</option>`).join(""); }
+  if (await saveNamed("/api/show", name, showData(), "Show")) { SAVED.show = JSON.stringify(showData()); listShows(); } }
+function loadShowData(d) {
+  const props = (d.props || []).map((p) => { const pr = profile(p.key) || profile("generic16");   // saved channels win: imported profiles may not be in this library
+    return { id: uid("p"), key: p.key, name: p.name, x: p.x, y: p.y, controllerId: p.controllerId, universe: p.universe || 1, address: p.address || 1,
+      caps: p.caps || pr.caps || {}, channels: p.channels || pr.channels, base: Object.assign(defaultState(), p.base) }; });
+  // groups point at props by position (older files stored ids that a reload replaced)
+  const groups = (d.groups || []).map((g) => ({ id: g.id || uid("g"), name: g.name, propIds: (g.members || []).map((i) => props[i] && props[i].id).filter(Boolean) }));
+  SHOW = { name: d.name || "untitled", controllers: d.controllers || [], groups, presets: d.presets || [], props };
+  if (!SHOW.controllers.length) addController();
+  props.forEach((p) => { if (!ctrlById(p.controllerId)) p.controllerId = SHOW.controllers[0].id; });
+  AUTO.effects = []; AUTO.groupMembers = {}; UI.selProp = null; renderShow(); }
+function renderShow() { byId("showName").value = SHOW.name; renderControllers(); renderPatch(); renderPropInsp(); renderGroups(); refreshTrackSidebar(); renderGroupFx(); renderLooks(); }
+async function listShows() { const j = await (await fetch("/api/shows")).json(); byId("loadShow").innerHTML = showList(j.shows, "Load show…"); }
 function seqData() { return { name: byId("seqName").value, bpm: SEQ.bpm, dur: SEQ.dur, fps: SEQ.fps, tracks: SEQ.tracks.map((t) => ({ target: t.target, layers: t.layers })), laser: SEQ.laser || null }; }
 async function saveSeq() { const name = byId("seqName").value.trim(); if (!name) return; SEQ.name = name;
-  await fetch("/api/sequence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, data: seqData() }) }); listSeqs(); toast("Sequence saved: " + name); }
+  if (await saveNamed("/api/sequence", name, seqData(), "Sequence")) { SAVED.seq = JSON.stringify(seqData()); listSeqs(); } }
+function renderSeq() { byId("seqName").value = SEQ.name; byId("bpm").value = SEQ.bpm; byId("dur").value = SEQ.dur; renderTrackInsp(); drawTimeline(); pushLaserToFrame(); }
 function loadSeqData(d) { SEQ = { name: d.name || "seq1", bpm: d.bpm || 120, dur: d.dur || 30, fps: d.fps || 30,
     tracks: (d.tracks || []).map((t) => ({ id: uid("t"), target: t.target, layers: (t.layers || []).map((l) => ({ id: uid("l"), name: l.name, on: l.on !== false, blend: l.blend || "normal", keys: l.keys || [] })) })), laser: d.laser || null };
-  byId("seqName").value = SEQ.name; byId("bpm").value = SEQ.bpm; byId("dur").value = SEQ.dur; UI.selTrack = UI.selLayer = null; renderTrackInsp(); drawTimeline(); pushLaserToFrame();
+  UI.selTrack = UI.selLayer = null; UI.t = 0; updateClock(); renderSeq();
   const missing = SEQ.tracks.filter((t) => resolveTarget(t.target).length === 0).map((t) => t.target.ref);
   if (missing.length) toast("Sequence loaded. Unmatched targets (make groups/props with these names): " + [...new Set(missing)].join(", "), 6000); }
-async function listSeqs() { const j = await (await fetch("/api/sequences")).json(); byId("loadSeq").innerHTML = '<option value="">Load sequence…</option>' + j.sequences.map((n) => `<option>${n}</option>`).join(""); }
+async function listSeqs() { const j = await (await fetch("/api/sequences")).json(); byId("loadSeq").innerHTML = showList(j.sequences, "Load sequence…"); }
 
-async function exportFseq() { const c = SHOW.controllers[0]; if (!c) return toast("Add a controller first");
-  const props = SHOW.props.filter((p) => p.controllerId === c.id); const maxCh = Math.max(16, ...props.map((p) => p.address - 1 + p.channels.length));
-  const step = Math.round(1000 / SEQ.fps), n = Math.round(SEQ.dur * SEQ.fps), frames = [];
-  for (let i = 0; i < n; i++) { const m = buildControllerBuffers(i / SEQ.fps); frames.push((m[c.id] ? m[c.id].d : new Array(512).fill(0)).slice(0, maxCh)); }
-  const j = await (await fetch("/api/export/fseq", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: SHOW.name, channel_count: maxCh, step_ms: step, frames }) })).json();
-  toast(j.ok ? `Exported ${j.frames} frames · ${j.channels}ch · ${j.seconds}s → ${j.path}` : "Export failed", 6000); }
+/* ---------------- undo / redo + unsaved-changes guard ---------------- */
+const HIST = { undo: [], redo: [], last: "" }, SAVED = { show: "", seq: "" };
+const snapshot = () => JSON.stringify({ show: SHOW, seq: SEQ, name: byId("showName").value, seqName: byId("seqName").value });
+function commit() {                                       // called after anything that may have edited
+  const now = snapshot(); if (now === HIST.last) return;
+  HIST.undo.push(HIST.last); if (HIST.undo.length > 60) HIST.undo.shift(); HIST.redo = []; HIST.last = now; }
+function restore(from, to) {
+  commit(); if (!from.length) return toast(from === HIST.undo ? "Nothing to undo" : "Nothing to redo");
+  to.push(HIST.last); HIST.last = from.pop();
+  const s = JSON.parse(HIST.last); SHOW = s.show; SEQ = s.seq; byId("showName").value = s.name;
+  if (!propById(UI.selProp)) UI.selProp = null;
+  renderShow(); byId("showName").value = s.name; renderSeq(); byId("seqName").value = s.seqName; }
+const undo = () => restore(HIST.undo, HIST.redo), redo = () => restore(HIST.redo, HIST.undo);
+let _commitTimer = 0;
+const commitSoon = () => { clearTimeout(_commitTimer); _commitTimer = setTimeout(commit, 250); };
+["click", "change", "pointerup", "dblclick", "keyup"].forEach((ev) => addEventListener(ev, commitSoon));
+addEventListener("beforeunload", (e) => {
+  if (SAVED.show !== JSON.stringify(showData()) || SAVED.seq !== JSON.stringify(seqData())) { e.preventDefault(); e.returnValue = ""; } });
+
+async function exportFseq() {
+  if (!SHOW.props.length) return toast("Add some fixtures first");
+  const at = (p) => (p.universe - 1) * 512 + p.address - 1;                 // same numbering as the xLights layout export
+  const channels = Math.max(16, ...SHOW.props.map((p) => at(p) + p.channels.length));
+  const step = Math.round(1000 / SEQ.fps), n = Math.round(SEQ.dur * 1000 / step), frames = [];
+  for (let i = 0; i < n; i++) { const t = i * step / 1000, fr = new Array(channels).fill(0);
+    SHOW.props.forEach((p, idx) => { const base = at(p); propEval(p, t, idx).buf.forEach((v, k) => { fr[base + k] = v; }); });
+    frames.push(fr); }
+  const j = await (await postJSON("/api/export/fseq", { name: byId("showName").value.trim() || "show", channel_count: channels, step_ms: step, frames })).json();
+  const shared = new Set(SHOW.props.map((p) => p.universe + "|" + p.controllerId)).size > new Set(SHOW.props.map((p) => p.universe)).size;
+  toast(j.ok ? `Exported ${j.frames} frames · ${j.channels}ch · ${j.seconds}s → ${j.path}` + (shared ? "\n⚠ Two controllers use the same universe number; an .fseq can only hold one of them." : "") : "Export failed: " + (j.error || ""), 6000);
+  return j; }
 
 // ---- xLights interop (UI) ----
 async function exportXlights() {
   const name = byId("showName").value.trim() || "show";
-  const show = { props: SHOW.props.map((p, i) => ({ id: p.id || "p" + i, name: p.name, x: p.x, y: p.y,
+  const show = { props: SHOW.props.map((p, i) => ({ id: p.id || "p" + i, name: p.name, x: Math.round(p.x * 1000), y: Math.round((1 - p.y) * 600),
     universe: p.universe, address: p.address, caps: p.caps, channels: p.channels })),
     groups: SHOW.groups.map((g) => ({ name: g.name, props: (g.propIds || g.props || []).map((pid) => { const pr = SHOW.props.find((x) => x.id === pid); return pr ? pr.name : pid; }) })) };
   const j = await (await fetch("/api/export/xlights", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, show }) })).json();
@@ -565,16 +707,23 @@ async function importXlightsLayout(file) {
   const j = await (await fetch("/api/import/xlights/layout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content }) })).json();
   if (!j.ok) return toast("Layout import failed: " + (j.error || ""), 6000);
   if (!SHOW.controllers.length) addController();
-  const ctrl = SHOW.controllers[0];
+  const first = SHOW.controllers[0];
+  const ctrlFor = (u) => SHOW.controllers.find((c) => c.universe === u) || (SHOW.controllers.push(
+    { id: uid("c"), name: "Universe " + u, proto: first.proto, ip: first.ip, universe: u }), SHOW.controllers[SHOW.controllers.length - 1]);
+  // xLights uses world coordinates with y up; fit them into the stage, keeping proportions
+  const xs = j.props.map((p) => p.x), ys = j.props.map((p) => p.y), x0 = Math.min(...xs), y0 = Math.min(...ys);
+  const span = Math.max(Math.max(...xs) - x0, (Math.max(...ys) - y0) * 1.6, 1);
   const nameToId = {};
   j.props.forEach((p) => {
     if (!LIB.fixtures.find((f) => f.key === p.key)) LIB.fixtures.push({ key: p.key, name: p.name, cat: p.cat, caps: p.caps, channels: p.channels, source: "xlights" });
-    const prop = { id: uid("p"), key: p.key, name: p.name, x: p.x || 100, y: p.y || 100,
-      controllerId: ctrl.id, universe: p.universe || ctrl.universe, address: p.address || 1,
+    const universe = p.universe || first.universe;
+    const prop = { id: uid("p"), key: p.key, name: uniqueName(p.name, SHOW.props),
+      x: .08 + .84 * (p.x - x0) / span, y: clamp(.85 - .84 * (p.y - y0) * 1.6 / span, .05, .92),
+      controllerId: ctrlFor(universe).id, universe, address: p.address || 1,
       caps: p.caps || {}, channels: p.channels, base: defaultState() };
     SHOW.props.push(prop); nameToId[p.name] = prop.id; });
-  (j.groups || []).forEach((g) => SHOW.groups.push({ id: uid("g"), name: g.name, propIds: (g.props || []).map((n) => nameToId[n]).filter(Boolean) }));
-  buildPalette(); renderControllers(); renderPatch(); renderPropInsp(); renderGroups(); refreshTrackSidebar();
+  (j.groups || []).forEach((g) => SHOW.groups.push({ id: uid("g"), name: uniqueName(g.name, SHOW.groups), propIds: (g.props || []).map((n) => nameToId[n]).filter(Boolean) }));
+  buildPalette(); renderControllers(); renderPatch(); renderPropInsp(); renderGroups(); refreshTrackSidebar(); commit();
   toast(`Imported ${j.counts.props} fixtures + ${j.counts.groups} groups from xLights`, 7000); }
 
 async function importXlightsSequence(file) {
@@ -584,7 +733,7 @@ async function importXlightsSequence(file) {
   const props = SHOW.props.map((p) => ({ name: p.name, universe: p.universe, address: p.address, channels: p.channels }));
   const j = await (await fetch("/api/import/xlights/sequence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ b64, props }) })).json();
   if (!j.ok) return toast("Sequence import failed: " + (j.error || ""), 6000);
-  loadSeqData(j.sequence);
+  loadSeqData(j.sequence); commit();
   toast(`Imported ${j.meta.frames} frames → ${j.meta.tracks} tracks · ${j.meta.keys} keyframes · ${j.meta.seconds}s`, 7000); }
 
 function toast(m, ms = 2800) { let t = byId("_t"); if (!t) { t = document.createElement("div"); t.id = "_t";
@@ -600,14 +749,14 @@ function mtcQuarter(dataByte) {                 // handle a 0xF1 quarter-frame d
     const hour = MTC.qf[6] | ((val & 1) << 4);
     const mm = MTC.qf[4] | (MTC.qf[5] << 4), ss = MTC.qf[2] | (MTC.qf[3] << 4), ff = MTC.qf[0] | (MTC.qf[1] << 4);
     MTC.t = hour * 3600 + mm * 60 + ss + ff / MTC.rate;
-    if (MTC.on) { UI.t = clamp(MTC.t, 0, SEQ.dur); updateClock(); if (UI.live) sendLive(UI.t); syncShow(UI.t); }
+    if (MTC.on) chase(MTC.t);
   }
 }
 function mtcSysex(bytes) {                       // full-frame F0 7F cc 01 01 hh mm ss ff F7
   if (bytes.length >= 10 && bytes[1] === 0x7F && bytes[3] === 0x01 && bytes[4] === 0x01) {
     const hour = bytes[5] & 31, rate = [24, 25, 29.97, 30][(bytes[5] >> 5) & 3] || 30;
     MTC.t = hour * 3600 + bytes[6] * 60 + bytes[7] + bytes[8] / rate;
-    if (MTC.on) { UI.t = clamp(MTC.t, 0, SEQ.dur); updateClock(); if (UI.live) sendLive(UI.t); syncShow(UI.t); }
+    if (MTC.on) chase(MTC.t);
   }
 }
 function onMidi(e) { const d = e.data; if (d[0] === 0xF1) mtcQuarter(d[1]); else if (d[0] === 0xF0) mtcSysex(d); }
@@ -615,7 +764,8 @@ async function toggleMTC() {
   if (MTC.on) { MTC.on = false; byId("mtcBtn").classList.remove("on"); byId("mtcBtn").textContent = "⧗ MTC"; return; }
   if (!navigator.requestMIDIAccess) { toast("Web MIDI not available in this browser"); return; }
   try { if (!MTC.access) { MTC.access = await navigator.requestMIDIAccess({ sysex: true });
-      MTC.access.inputs.forEach((i) => i.onmidimessage = onMidi); }
+      const bind = () => MTC.access.inputs.forEach((i) => i.onmidimessage = onMidi);
+      MTC.access.onstatechange = bind; bind(); }                 // devices plugged in later work too
     MTC.on = true; byId("mtcBtn").classList.add("on"); byId("mtcBtn").textContent = "⧗ MTC on";
     const names = [...MTC.access.inputs.values()].map((i) => i.name);
     toast(names.length ? "Following MTC from: " + names.join(", ") : "MTC on — waiting for a MIDI timecode source");
@@ -661,7 +811,7 @@ async function toggleLTC() {
       const fr = decodeLTC(LTC.buf, ctx.sampleRate);
       if (fr.length) { const tc = fr[fr.length - 1]; LTC.last = tc;
         const secs = tc.h * 3600 + tc.m * 60 + tc.s + tc.f / LTC.fps;
-        UI.t = clamp(secs - LTC.offset, 0, SEQ.dur); updateClock(); if (UI.live) sendLive(UI.t); syncShow(UI.t);
+        chase(secs - LTC.offset);
         LTC.buf = LTC.buf.slice(-Math.floor(ctx.sampleRate / LTC.fps)); }
     };
     src.connect(node); node.connect(ctx.destination);
@@ -687,7 +837,7 @@ function parsePalette(prompt) {
   return found.length ? found : [[0, 255, 255], [255, 0, 255], [255, 255, 0], [0, 255, 0]];
 }
 function audioEnergyAt(t) { if (!UI.audio || !UI.audio.wave) return -1; const n = UI.audio.wave.length;
-  return UI.audio.wave[clamp(Math.floor(t / SEQ.dur * n), 0, n - 1)]; }
+  return UI.audio.wave[clamp(Math.floor(t / UI.audio.buf.duration * n), 0, n - 1)]; }
 function genKeys(caps, opts) {
   const beat = 60 / SEQ.bpm, pal = parsePalette(opts.prompt);
   const p = (opts.prompt || "").toLowerCase();
@@ -720,11 +870,11 @@ async function aiGenerate(opts) {
   const fixtures = SHOW.props.map((p) => ({ name: p.name, caps: p.caps || {}, channels: p.channels || [] }));
   // music-sync: pass the loaded audio's energy envelope to the (tested) server engine
   let energy = null, hop_dt = null;
-  if (UI.audio && UI.audio.wave) { energy = Array.from(UI.audio.wave); hop_dt = SEQ.dur / energy.length; }
+  if (UI.audio && UI.audio.wave) { energy = Array.from(UI.audio.wave); hop_dt = UI.audio.buf.duration / energy.length; }
   try {
     const j = await (await fetch("/api/ai", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ engine, prompt: opts.prompt, bpm: SEQ.bpm, dur: SEQ.dur, fixtures, key: opts.key || "", energy, hop_dt }) })).json();
-    if (j.ok && j.tracks) { applyAITracks(j.tracks);
+    if (j.ok && j.tracks) { applyAITracks(j.tracks); commit();
       toast(`${engine === "claude" ? "Claude" : "Offline engine"} generated ${j.tracks.length} track(s)` + (j.beats ? ` · ${j.beats} beats` : (energy ? " · music-synced" : "")), 4500); return; }
     toast((j.error || "Generation failed") + " — using built-in fallback", 4000);
   } catch (e) { toast("AI call failed — using built-in fallback"); }
@@ -733,12 +883,12 @@ async function aiGenerate(opts) {
   for (const tr of tracks) { const caps = unionCaps(resolveTarget(tr.target)); const keys = genKeys(caps, opts);
     tr.layers[0].keys = keys; total += keys.length; }
   if (tracks[0]) { UI.selTrack = tracks[0].id; UI.selLayer = tracks[0].layers[0].id; }
-  renderTrackInsp(); drawTimeline();
+  renderTrackInsp(); drawTimeline(); commit();
   toast(`Generated ${total} keyframes across ${tracks.length} track(s) (built-in)`);
 }
 function applyAITracks(aiTr) {
   aiTr.forEach((a) => { let tr = SEQ.tracks.find((t) => t.target.type === a.target.type && t.target.ref === a.target.ref);
-    if (!tr) { addTrack(a.target.type, a.target.ref); tr = selTrack(); } tr.layers[0].keys = a.keys || []; });
+    if (!tr || !tr.layers.length) { addTrack(a.target.type, a.target.ref); tr = selTrack(); } tr.layers[0].keys = a.keys || []; });
   if (SEQ.tracks[0]) { UI.selTrack = SEQ.tracks[0].id; UI.selLayer = SEQ.tracks[0].layers[0].id; } renderTrackInsp(); drawTimeline();
 }
 function aiPanel() {
@@ -750,7 +900,7 @@ function aiPanel() {
     <div class="field">Energy <input type="range" id="aiE" min="0" max="100" value="70"></div>
     <div class="field">Apply to <select id="aiScope"><option value="all">All (group)</option><option value="selected">Selected track</option></select></div>
     <div class="field">Engine <select id="aiEng"><option value="offline">Offline (instant)</option><option value="claude">Claude API</option></select></div>
-    <div id="aiKeyRow" class="field" style="display:none">API key <input type="text" id="aiKey" placeholder="sk-ant-… (or set env)" style="width:150px"></div>
+    <div id="aiKeyRow" class="field" style="display:none">API key <input type="password" id="aiKey" placeholder="sk-ant-… (or set env)" style="width:150px"></div>
     <div style="display:flex;gap:8px;margin-top:10px"><button id="aiGo" class="pri" style="flex:1">Generate</button><button id="aiClose" style="flex:1">Close</button></div>
     <div style="font-size:11px;color:var(--soft);margin-top:8px">Tip: load a song (♪) first and the offline engine syncs intensity to the music.</div>`;
   document.body.appendChild(m);
@@ -764,7 +914,7 @@ function aiPanel() {
 function buildPalette() {
   const pal = byId("palette"); pal.innerHTML = "";
   LIB.fixtures.forEach((p) => { const b = document.createElement("button"); b.className = "addbtn";
-    b.innerHTML = `${p.name.split(" · ")[0]}<small>${p.cat} · ${p.channels.length}ch${p.source ? " · " + p.source : ""}</small>`;
+    b.innerHTML = `${esc(p.name.split(" · ")[0])}<small>${esc(p.cat)} · ${p.channels.length}ch${p.source ? " · " + esc(p.source) : ""}</small>`;
     b.onclick = () => addProp(p.key); pal.appendChild(b); });
 }
 async function refreshProfiles() { LIB = await (await fetch("/api/profiles")).json(); buildPalette(); }
@@ -779,7 +929,7 @@ async function init() {
   byId("importFile").onchange = (e) => { const f = e.target.files[0]; if (!f) return; const kind = f.name.toLowerCase().endsWith(".qxf") ? "qxf" : "xmodel";
     f.text().then(async (content) => { const j = await (await fetch("/api/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, content }) })).json();
       if (j.ok) { await refreshProfiles(); toast("Imported: " + j.profile.name); } else toast("Import failed: " + (j.error || "")); }); e.target.value = ""; };
-  byId("importBulk").onclick = async () => { const dir = prompt("Path to a folder of xLights .xmodel fixtures:", "/Users/joeskolengaden/Documents/xlights claude/xLights/download/dmx_fixtures"); if (!dir) return;
+  byId("importBulk").onclick = async () => { const dir = prompt("Full path to a folder of xLights .xmodel fixtures:", ""); if (!dir) return;
     toast("Importing…"); const j = await (await fetch("/api/import/xlights-bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir }) })).json();
     if (j.ok) { await refreshProfiles(); toast("Imported " + j.imported + " fixtures into the library"); } else toast("Import failed: " + (j.error || "")); };
   byId("tabbtnPatch").onclick = () => setTab("patch"); byId("tabbtnSeq").onclick = () => setTab("seq");
@@ -790,26 +940,40 @@ async function init() {
   byId("exportxl").onclick = exportXlights;
   byId("importLayout").onchange = (e) => { const f = e.target.files[0]; if (f) importXlightsLayout(f); e.target.value = ""; };
   byId("importFseq").onchange = (e) => { const f = e.target.files[0]; if (f) importXlightsSequence(f); e.target.value = ""; };
-  byId("saveShow").onclick = saveShow; byId("loadShow").onchange = async (e) => { if (!e.target.value) return; const j = await (await fetch("/api/show?name=" + encodeURIComponent(e.target.value))).json(); if (j.data) loadShowData(j.data); };
+  byId("saveShow").onclick = saveShow; byId("loadShow").onchange = async (e) => { if (!e.target.value) return; const j = await (await fetch("/api/show?name=" + encodeURIComponent(e.target.value))).json(); e.target.value = "";
+    if (j.data) { loadShowData(j.data); SAVED.show = JSON.stringify(showData()); commit(); } else toast("Could not load: " + (j.error || ""), 6000); };
   byId("autoGen").onclick = async () => { await autoGeneratePresets(); renderLooks(); renderGroupFx();
     toast("Generated " + SHOW.presets.length + " presets + " + AUTO.effects.length + " group effects", 5000); };
-  byId("newShow").onclick = () => { if (!confirm("New show? Unsaved patch is lost.")) return; SHOW = { name: "untitled", controllers: [], props: [], groups: [], presets: [] }; addController(); byId("showName").value = "untitled"; UI.selProp = null; renderControllers(); renderPatch(); renderPropInsp(); renderGroups(); refreshTrackSidebar(); };
-  byId("saveSeq").onclick = saveSeq; byId("newSeq").onclick = () => { SEQ = { name: byId("seqName").value || "seq1", bpm: +byId("bpm").value, dur: +byId("dur").value, fps: 30, tracks: [] }; UI.selTrack = UI.selLayer = null; renderTrackInsp(); drawTimeline(); };
-  const loadSeqSel = async (e) => { if (!e.target.value) return; const j = await (await fetch("/api/sequence?name=" + encodeURIComponent(e.target.value))).json(); if (j.data) loadSeqData(j.data); };
-  byId("loadSeq").onchange = loadSeqSel; byId("importSeq").onclick = () => byId("loadSeq").focus();
+  byId("newShow").onclick = () => { if (!confirm("Start a new, empty show?")) return; SHOW = { name: "untitled", controllers: [], props: [], groups: [], presets: [] };
+    AUTO.effects = []; AUTO.groupMembers = {}; addController(); UI.selProp = null; renderShow(); };
+  byId("saveSeq").onclick = saveSeq; byId("newSeq").onclick = () => { SEQ = { name: byId("seqName").value || "seq1", bpm: SEQ.bpm, dur: SEQ.dur, fps: 30, tracks: [], laser: null }; UI.selTrack = UI.selLayer = null; renderSeq(); };
+  byId("loadSeq").onchange = async (e) => { if (!e.target.value) return; const j = await (await fetch("/api/sequence?name=" + encodeURIComponent(e.target.value))).json(); e.target.value = "";
+    if (j.data) { loadSeqData(j.data); SAVED.seq = JSON.stringify(seqData()); commit(); } else toast("Could not load: " + (j.error || ""), 6000); };
   byId("play").onclick = togglePlay; byId("key").onclick = keyLayer; byId("delkey").onclick = delKey; byId("aiBtn").onclick = aiPanel; byId("mtcBtn").onclick = toggleMTC; byId("ltcBtn").onclick = toggleLTC;
-  byId("bpm").oninput = (e) => { SEQ.bpm = clamp(+e.target.value, 20, 300); }; byId("dur").oninput = (e) => { SEQ.dur = clamp(+e.target.value, 2, 1800); const w = laserFrameWin(); if (w) w.postMessage({ type: "wli_set_dur", dur: SEQ.dur, fps: SEQ.fps }, "*"); };
+  byId("bpm").onchange = (e) => { SEQ.bpm = clamp(+e.target.value || 120, 20, 300); e.target.value = SEQ.bpm; }; byId("dur").onchange = (e) => { setDur(+e.target.value || 30); e.target.value = SEQ.dur; };
+  byId("undo").onclick = undo; byId("redo").onclick = redo;
   byId("laserToggle").onclick = () => { const p = byId("laserPanel"); p.hidden = !p.hidden;
     byId("laserToggle").classList.toggle("pri", !p.hidden); byId("paneSeq").classList.toggle("laseropen", !p.hidden);
     drawTimeline();                              // re-fit the DMX timeline to its new height
     if (!p.hidden) { pushLaserToFrame(); setTimeout(() => p.scrollIntoView({ behavior: "smooth", block: "nearest" }), 60); } };
   byId("audiofile").onchange = (e) => { const f = e.target.files[0]; if (f) loadAudio(f); };
-  addEventListener("keydown", (e) => { if (e.target.tagName === "INPUT") return; if (e.code === "Space") { e.preventDefault(); togglePlay(); } if (e.key === "k") keyLayer(); });
+  addEventListener("keydown", (e) => { if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") { e.preventDefault(); return redo(); }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); return UI.tab === "seq" ? saveSeq() : saveShow(); }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.code === "Space") { e.preventDefault(); togglePlay(); } if (e.key === "k") keyLayer(); });
+  // sACN receivers drop a source that goes quiet for 2.5 s, so keep a still look alive
+  setInterval(() => { if (UI.live && performance.now() - UI.lastSend > 500) sendLive(UI.t); }, 500);
   // seed a working demo show
   addController(); addProp("par_rgbw"); addProp("wash_head"); addProp("laser_dmx");
   SHOW.props[0].x = .3; SHOW.props[1].x = .5; SHOW.props[2].x = .7;
   SHOW.groups.push({ id: uid("g"), name: "All", propIds: SHOW.props.map((p) => p.id) });
   selectProp(SHOW.props[0].id); renderControllers(); renderGroups(); refreshTrackSidebar();
   listShows(); listSeqs(); updateClock(); requestAnimationFrame(loop);
+  SAVED.show = JSON.stringify(showData()); SAVED.seq = JSON.stringify(seqData()); HIST.last = snapshot();
+  // browsers freeze animation frames in background tabs; a worker timer keeps playback and live output running
+  const ticker = new Worker(URL.createObjectURL(new Blob(["setInterval(() => postMessage(0), 33)"], { type: "text/javascript" })));
+  ticker.onmessage = () => { if (document.hidden) advance(performance.now()); };
 }
 init();

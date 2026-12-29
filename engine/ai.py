@@ -13,9 +13,9 @@ SCHEMA = ('Return ONLY JSON, no prose: {"tracks":[{"target":{"type":"group"|"pro
 
 def _clampstate(s):
     d = {"dim": 1, "r": 0, "g": 0, "b": 0, "w": 0, "pan": 0.5, "tilt": 0.5, "motion": None,
-         "shutter": 1, "gobo": 0, "wheel": 0, "laser": {"pattern": 0, "color": 0, "zoom": 0.5, "scan": 200, "mode": 90, "rot": 0}}
+         "shutter": 1, "strobe": 0, "gobo": 0, "wheel": 0, "laser": {"pattern": 0, "color": 0, "zoom": 0.5, "scan": 200, "mode": 90, "rot": 0}}
     if isinstance(s, dict):
-        for k in ("dim", "pan", "tilt"):
+        for k in ("dim", "pan", "tilt", "strobe"):
             if k in s: d[k] = max(0.0, min(1.0, float(s[k])))
         for k in ("r", "g", "b", "w", "gobo", "wheel", "shutter"):
             if k in s: d[k] = max(0, min(255, int(s[k])))

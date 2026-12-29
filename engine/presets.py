@@ -15,7 +15,7 @@ COLORS = [("Red", 255, 0, 0), ("Green", 0, 255, 0), ("Blue", 0, 0, 255),
           ("Orange", 255, 110, 0), ("White", 255, 255, 255)]
 POSITIONS = [("Centre", .5, .5), ("Up", .5, .15), ("Down", .5, .85),
              ("Left", .15, .5), ("Right", .85, .5)]
-MOTIONS = ["Circle", "Figure-8", "Sweep", "Fan"]
+MOTIONS = ["Circle", "Figure 8", "Sweep", "Fan Out"]      # names the stage and output understand
 
 
 def _roles(fx):
@@ -30,7 +30,7 @@ def fixture_caps(fx):
     caps["rgb"] = caps.get("rgb") or has("red", "green", "blue")
     caps["white"] = "white" in r
     caps["dimmer"] = "dimmer" in r
-    caps["strobe"] = "shutter" in r
+    caps["strobe"] = "shutter" in r or "strobe" in r
     caps["color_wheel"] = "color_wheel" in r
     caps["gobo"] = "gobo" in r
     caps["moves"] = caps.get("moves") or has("pan", "tilt")
@@ -92,6 +92,7 @@ def auto_presets(fixtures):
     if caps.get("strobe"):
         add("Strobe Slow", "fx", {"shutter": 1, "strobe": 0.3, "dim": 1})
         add("Strobe Fast", "fx", {"shutter": 1, "strobe": 0.9, "dim": 1})
+        add("Strobe Off", "fx", {"shutter": 1, "strobe": 0})
     if caps.get("color_wheel"):
         for i, nm in enumerate(["Wheel 1", "Wheel 2", "Wheel 3", "Wheel 4"]):
             add(nm, "wheel", {"wheel": int(16 + i * 24)})
@@ -160,7 +161,11 @@ def materialize_group_effect(effect_type, member_ids, dur, bpm=120, member_pos=N
             lead = ids[k % n]
             for idx, mid in enumerate(ids):
                 on = (mid == lead) or (effect_type == "Build" and _rank(ids, mid, lead) <= 0)
-                out[mid].append({"t": round(t, 3), "patch": {"dim": 1.0 if on else 0.0}})
+                level = 1.0 if on else 0.0
+                last = out[mid][-1]["patch"]["dim"] if out[mid] else level
+                if last != level:          # hold the old level right up to the step: a snap, not a fade
+                    out[mid].append({"t": round(t - 0.01, 3), "patch": {"dim": last}})
+                out[mid].append({"t": round(t, 3), "patch": {"dim": level}})
             t += step
             k += 1
     elif effect_type == "Wave":
@@ -246,6 +251,9 @@ if __name__ == "__main__":
     times = sorted({kf["t"] for v in mk.values() for kf in v})
     lit0 = sum(1 for mid in mk for kf in mk[mid] if kf["t"] == times[0] and kf["patch"]["dim"] == 1.0)
     assert lit0 == 1, lit0
+    # the chase snaps: just before the second step the first member is still fully on
+    second = sorted({kf["t"] for kf in mk["p0"]})[1:3]
+    assert [kf["patch"]["dim"] for kf in mk["p0"] if kf["t"] in second] == [1.0, 0.0] and second[1] - second[0] < 0.02, mk["p0"][:4]
 
     rb = materialize_group_effect("Rainbow", ["p0", "p1", "p2"], dur=6, bpm=120)
     assert all("r" in rb["p0"][0]["patch"] for _ in [0])

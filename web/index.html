@@ -82,10 +82,18 @@ h3:first-child{margin-top:2px}
 #paneSeq.laseropen #timeline{flex:none;height:220px}
 .layer{display:flex;align-items:center;gap:5px;font-size:12px;margin:3px 0;padding:4px 6px;border:1px solid var(--line);border-radius:7px;background:var(--panel2)}
 .layer.sel{border-color:var(--accent)}
-.layer .nm{flex:1;cursor:pointer}
+.layer{flex-wrap:wrap}.layer input[type=checkbox]{order:-1}
+.layer .nm{order:-1;flex:1 1 calc(100% - 30px);min-width:0;cursor:pointer}
+.layer select{margin-right:auto}
 .layer button{padding:2px 6px;font-size:11px}
 .kbd{font-family:var(--mono);font-size:11px;color:var(--soft)}
-@media(max-width:900px){.patchcols,.seqcols{grid-template-columns:1fr}}
+/* narrow windows: stack the panels and scroll the pane instead of squeezing three columns */
+@media(max-width:900px){
+  .cols{display:block;overflow-y:auto}
+  .col,#paneSeq.laseropen .center{overflow:visible;border:0;border-bottom:1px solid var(--line)}
+  .stagewrap{flex:none;height:340px}
+  #timeline{flex:none;height:260px}
+}
 </style>
 </head>
 <body>
@@ -95,6 +103,7 @@ h3:first-child{margin-top:2px}
     <div class="logo"><b>WLI</b> Studio</div>
     <span class="sep"></span>
     <label>Show <input type="text" id="showName" value="untitled" style="width:120px"></label>
+    <button id="undo" class="sm" title="Undo (⌘Z / Ctrl+Z)">↶</button><button id="redo" class="sm" title="Redo (⇧⌘Z / Ctrl+Y)">↷</button>
     <button id="newShow" class="sm">New</button>
     <button id="saveShow" class="sm pri">Save show</button>
     <select id="loadShow" class="sm"><option value="">Load show…</option></select>
@@ -149,7 +158,7 @@ h3:first-child{margin-top:2px}
       <div class="col l">
         <h3>Sequence</h3>
         <input type="text" id="seqName" value="seq1" style="width:100%;margin-bottom:5px">
-        <div class="prow"><button id="newSeq" class="sm">New</button><button id="saveSeq" class="sm pri">Save</button><button id="importSeq" class="sm">Import</button></div>
+        <div class="prow" style="grid-template-columns:repeat(2,1fr)"><button id="newSeq" class="sm">New</button><button id="saveSeq" class="sm pri">Save</button></div>
         <select id="loadSeq" class="sm" style="width:100%;margin-top:5px"><option value="">Load sequence…</option></select>
         <label class="sm" style="display:block;cursor:pointer;text-align:center;margin-top:5px;color:var(--accent2);border:1px solid var(--accent2);border-radius:4px;padding:4px">⬇ Import xLights/FPP .fseq<input type="file" id="importFseq" accept=".fseq" hidden></label>
         <h3>Add track</h3>
