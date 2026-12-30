@@ -49,62 +49,80 @@ def _palette_color(pal, idx):
 def _points_to_paths(points):
     """points: [(x,y,status,(r,g,b)), ...] -> list of lit paths.
     Blanking applies to the move TO a point, so the last blanked position is where the
-    next lit stroke starts. A colour change also starts a new path."""
+    next lit stroke starts. A colour change also starts a new path. A beam switched on and
+    off without moving (a static beam) becomes a two-point path of zero length."""
     paths = []
     cur = None
+    fresh = False                                # cur began where the beam switched on
     prev = None                                  # position of the previous point
+    lit = False                                  # was the previous point lit
 
-    def flush():
-        if cur and len(cur["pts"]) > 1:
+    def flush(beam_off):
+        if not cur:
+            return
+        if len(cur["pts"]) > 1:
+            paths.append(cur)
+        elif beam_off and fresh:
+            cur["pts"].append(list(cur["pts"][0]))
             paths.append(cur)
 
     for (x, y, status, col) in points:
-        if status & 0x40:
-            flush()
-            cur = None
-        elif cur is None or cur["color"] != list(col):
-            flush()
-            start = [prev] if prev and prev != [x, y] else []
-            cur = {"color": list(col), "pts": start + [[x, y]]}
+        if status & 0x40 or not any(col):        # a lit black point is off too
+            flush(True)
+            cur, lit = None, False
         else:
-            cur["pts"].append([x, y])
+            if cur is None or cur["color"] != list(col):
+                flush(False)
+                fresh = not lit
+                start = [prev] if prev and prev != [x, y] else []
+                cur = {"color": list(col), "pts": start + [[x, y]]}
+            else:
+                cur["pts"].append([x, y])
+            lit = True
         prev = [x, y]
-    flush()
+    flush(True)
     return paths
 
 
 def read_ild(data, norm=32768.0):
-    """Parse ILDA bytes -> {"frames": [...], "count": n, "formats": [..]}.
-    Coordinates normalized to [-1,1] (x/norm, y/norm), y kept up."""
+    """Parse ILDA bytes -> {"frames": [...], "count": n, "formats": [..], "warning": str|None}.
+    Coordinates normalized to [-1,1] (x/norm, y/norm), y kept up. A damaged file gives the
+    frames that could be read and says why it stopped; a file that is not ILDA raises."""
+    if len(data) < HEADER or data[:4] != b"ILDA":
+        raise ValueError("Not an ILDA file (an .ild file starts with the letters ILDA).")
     frames = []
     formats = set()
-    palette = list(DEFAULT_PALETTE)
+    palettes = {}                                # the standard keeps one palette per projector
+    warning = None
     off = 0
     n = len(data)
-    while off + HEADER <= n:
-        if data[off:off + 4] != b"ILDA":
+    while off < n:
+        if n - off < HEADER or data[off:off + 4] != b"ILDA":
+            warning = "Unreadable data after frame %d was skipped." % len(frames)
             break
         fmt = data[off + 7]
         records = struct.unpack(">H", data[off + 24:off + 26])[0]
+        projector = data[off + 30]
         off += HEADER
         if records == 0:                       # 0-record header = end of file/animation
             break
         rs = _RECSIZE.get(fmt)
         if rs is None:                         # unknown format: cannot know stride, stop safely
+            warning = "Stopped at a section in unsupported format %d." % fmt
             break
-        body = data[off:off + records * rs]
+        whole = min(records, (n - off) // rs)
+        if whole < records:
+            warning = "The file is cut short; the last frame is incomplete."
+        body = data[off:off + whole * rs]
         off += records * rs
         formats.add(fmt)
         if fmt == 2:                           # palette definition
-            pal = []
-            for i in range(records):
-                r, g, b = body[i * 3], body[i * 3 + 1], body[i * 3 + 2]
-                pal.append((r, g, b))
-            if pal:
-                palette = pal
+            if whole:
+                palettes[projector] = [tuple(body[i * 3:i * 3 + 3]) for i in range(whole)]
             continue
+        palette = palettes.get(projector, DEFAULT_PALETTE)
         pts = []
-        for i in range(records):
+        for i in range(whole):
             rec = body[i * rs:(i + 1) * rs]
             xi, yi = struct.unpack(">hh", rec[0:4])
             if fmt in (0, 4):                  # 3D: skip z (bytes 4-5)
@@ -122,8 +140,9 @@ def read_ild(data, norm=32768.0):
             x = max(-1.0, min(1.0, xi / norm))
             y = max(-1.0, min(1.0, yi / norm))
             pts.append((x, y, status, col))
-        frames.append({"paths": _points_to_paths(pts)})
-    return {"frames": frames, "count": len(frames), "formats": sorted(formats)}
+        if pts:
+            frames.append({"paths": _points_to_paths(pts)})
+    return {"frames": frames, "count": len(frames), "formats": sorted(formats), "warning": warning}
 
 
 if __name__ == "__main__":
@@ -176,5 +195,27 @@ if __name__ == "__main__":
     # a colour change without blanking splits the path, keeping both colours
     two = _points_to_paths([(0, 0, 0x40, (255, 0, 0)), (1, 0, 0, (255, 0, 0)), (1, 1, 0, (0, 0, 255))])
     assert [q["color"] for q in two] == [[255, 0, 0], [0, 0, 255]] and two[1]["pts"] == [[1, 0], [1, 1]], two
+    # a static beam survives, both as one point and dwelled; a lit black point draws nothing
+    one = _points_to_paths([(0, 0, 0x40, (255, 0, 0)), (0, 0, 0, (255, 0, 0)), (1, 1, 0x40, (255, 0, 0))])
+    assert one == [{"color": [255, 0, 0], "pts": [[0, 0], [0, 0]]}], one
+    assert _points_to_paths([(0, 0, 0, (0, 0, 0)), (1, 1, 0, (0, 0, 0))]) == []
+    # damaged files keep what can be read; other files are refused
+    cut = read_ild(hdr + body[:-3])
+    assert cut["count"] == 1 and "cut short" in cut["warning"], cut
+    assert read_ild(hdr + body + eof)["warning"] is None
+    for junk in (b"", b"not a laser file, " * 4):
+        try:
+            read_ild(junk)
+            raise AssertionError("junk accepted")
+        except ValueError:
+            pass
+
+    # each projector keeps its own palette
+    def section(fmt, projector, records, payload):
+        return (b"ILDA\x00\x00\x00" + bytes([fmt]) + b"\x00" * 16
+                + struct.pack(">HHH", records, 0, 1) + bytes([projector, 0]) + payload)
+    two_proj = (section(2, 0, 2, bytes([1, 2, 3, 0, 0, 0])) + section(2, 1, 2, bytes([9, 9, 9, 0, 0, 0]))
+                + section(1, 0, 2, rec1(0, 0, 0, 0) + rec1(100, 100, 0x80, 0)))
+    assert read_ild(two_proj)["frames"][0]["paths"][0]["color"] == [1, 2, 3]
     print("ildareader.py OK — rt:", out["count"], "frames | fmt1 green:", g["color"],
           "| fmt4 colour:", p4["color"])

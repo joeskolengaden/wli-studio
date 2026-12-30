@@ -88,7 +88,8 @@ class DacManager:
         return dict(self.status, running=running, stopped=True)
 
     def state(self):
-        return dict(self.status, running=bool(self.thread and self.thread.is_alive()))
+        with self.lock:                               # not halfway through a restart
+            return dict(self.status, running=bool(self.thread and self.thread.is_alive()))
 
 
 _dac = DacManager()
@@ -289,10 +290,11 @@ class H(BaseHTTPRequestHandler):
         """Parse an uploaded .ild (base64 in b['b64']) into frames of coloured paths."""
         import base64
         from engine.ildareader import read_ild
-        data = base64.b64decode(b.get("b64", ""))
-        r = read_ild(data)
-        return self._send(200, {"ok": True, "count": r["count"], "formats": r["formats"],
-                                "frames": r["frames"]})
+        try:
+            r = read_ild(base64.b64decode(b.get("b64", "")))
+        except ValueError as e:
+            return self._send(400, {"error": str(e)})
+        return self._send(200, {"ok": True, **r})
 
     # ---- xLights interop ----
     def _export_xlights(self, b):

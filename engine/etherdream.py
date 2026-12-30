@@ -10,23 +10,31 @@ import struct
 import threading
 import time
 
+try:
+    from engine.laserpoint import clean_point
+except ImportError:                                   # run directly from inside engine/
+    from laserpoint import clean_point
+
 PORT = 7765
+ESTOP = 3                                             # light_engine_state: emergency stop
 
 
 def pack_point(x, y, r, g, b, control=0):
-    """x,y in [-1,1]; r,g,b in 0..255 → Ether Dream dac_point (18 bytes, little-endian)."""
-    xi = max(-32768, min(32767, int(round(x * 32767))))
-    yi = max(-32768, min(32767, int(round(y * 32767))))
-    r16, g16, b16 = (max(0, min(255, int(v))) << 8 for v in (r, g, b))
-    return struct.pack("<HhhHHHHHH", control & 0xFFFF, xi, yi, r16, g16, b16, 0xFFFF, 0, 0)
+    """x,y in [-1,1]; r,g,b in 0..255 → Ether Dream dac_point (18 bytes, little-endian).
+    Colours use the DAC's full 16-bit scale; intensity follows the brightest colour, so a
+    blanked point is dark on projectors that read the intensity line too."""
+    x, y, r, g, b, _ = clean_point({"x": x, "y": y, "r": r, "g": g, "b": b})
+    return struct.pack("<HhhHHHHHH", control & 0xFFFF, int(round(x * 32767)), int(round(y * 32767)),
+                       r * 257, g * 257, b * 257, max(r, g, b) * 257, 0, 0)
 
 
 def write_command(points):
     """'d' write: byte 'd' + uint16 count + packed points."""
-    body = b"".join(pack_point(p["x"], p["y"], 0 if p.get("blank") else p.get("r", 255),
-                                0 if p.get("blank") else p.get("g", 255),
-                                0 if p.get("blank") else p.get("b", 255)) for p in points)
-    return b"d" + struct.pack("<H", len(points)) + body
+    body = []
+    for p in points:
+        x, y, r, g, b, _ = clean_point(p)
+        body.append(pack_point(x, y, r, g, b))
+    return b"d" + struct.pack("<H", len(points)) + b"".join(body)
 
 
 def begin_command(point_rate, low_water=0):
@@ -49,7 +57,7 @@ def parse_status(resp):
     st = resp[2:2 + STATUS_LEN]
     (proto, le_state, pb_state, source, le_flags, pb_flags, src_flags,
      buf_full, point_rate, point_count) = struct.unpack("<BBBBHHHHII", st)
-    return {"resp": resp[0:1], "cmd": resp[1:2], "playback_state": pb_state,
+    return {"resp": resp[0:1], "cmd": resp[1:2], "light_engine_state": le_state, "playback_state": pb_state,
             "buffer_fullness": buf_full, "point_rate": point_rate, "point_count": point_count}
 
 
@@ -67,6 +75,12 @@ def _read_resp(s):
 CHUNK = 600              # points per write; a frame larger than the DAC buffer goes out in pieces
 # an empty frame is a real, dark moment in the show — send blanked points so timing holds
 DARK_FRAME = [{"x": 0.0, "y": 0.0, "blank": True}] * 100
+
+
+def _refusal(st, what):
+    if st["light_engine_state"] == ESTOP or st["resp"] == b"!":
+        return "The DAC is in emergency stop. Clear the stop on the DAC or its interlock, then try again."
+    return "The DAC refused to %s (reply %r)." % (what, st["resp"].decode("ascii", "replace"))
 
 
 def stream_frames(ip, frames, fps=30, pps=30000, stop=None, status=None,
@@ -94,17 +108,30 @@ def stream_frames(ip, frames, fps=30, pps=30000, stop=None, status=None,
         s.sendall(cmd)
         return _read_resp(s)
 
+    def fail(message):
+        try:
+            exchange(STOP)                               # never leave a refused stream running
+        except OSError:
+            pass
+        status.update(playing=False, error=message)
+        return status
+
     try:
         s.connect((ip, port))
-        _read_resp(s)                                    # initial status broadcast
+        hello = _read_resp(s)                            # initial status broadcast
+        if hello["light_engine_state"] == ESTOP:         # the operator clears this, never the software
+            status.update(playing=False, error=_refusal(hello, "start"))
+            return status
+        if hello["playback_state"] != 0:                 # left prepared/playing by an earlier session
+            exchange(STOP)
         st = exchange(PREPARE)
         if st["resp"] != b"a":
-            status.update(playing=False, error="DAC refused to start (emergency stop active?)")
-            return status
+            return fail(_refusal(st, "start"))
         status.update(playing=True, error=None)
         t0 = t0 if t0 is not None else time.time(); fs = 0; ps = 0      # shared clock for DMX+laser lock
         now_fn = clock if clock is not None else (lambda: time.time() - t0)
-        pts, pos, idx, begun, rearms = [], 0, 0, False, 0
+        pts, pos, idx, begun = [], 0, 0, False
+        rearms, underruns, last_rearm = 0, 0, 0.0
         while not (stop and stop.is_set()):
             if pos >= len(pts):                          # frame finished → pick the one for "now"
                 idx = int(now_fn() * fps) % len(frames)
@@ -116,25 +143,38 @@ def stream_frames(ip, frames, fps=30, pps=30000, stop=None, status=None,
                 if st["resp"] == b"a":
                     pos += len(chunk); ps += len(chunk)
                     if not begun:                        # begin only once the buffer holds data
-                        st = exchange(begin_command(pps)); begun = True
+                        st = exchange(begin_command(pps))
+                        if st["resp"] != b"a":
+                            return fail(_refusal(st, "play at %d points per second" % pps))
+                        begun = True
+                elif st["resp"] == b"F":                 # buffer fuller than it reported
+                    time.sleep(0.003)
+                elif st["playback_state"] != 0:
+                    return fail(_refusal(st, "accept points"))
                 status.update(frames_streamed=fs, points_streamed=ps, frame_index=idx,
                               buffer_fullness=st["buffer_fullness"], ok=True)
             else:                                        # buffer full — let it drain
                 st = exchange(PING)
                 time.sleep(0.003)
-            if begun and st["playback_state"] == 0:      # underrun dropped the DAC to idle → re-arm
-                rearms += 1
+            if st["playback_state"] == 0:                # underrun or stop dropped the DAC to idle → re-arm
+                now = time.time()
+                rearms = rearms + 1 if now - last_rearm < 5 else 1     # only a run of them is fatal
+                underruns, last_rearm = underruns + 1, now
                 if rearms > 50:
-                    status.update(playing=False, error="DAC keeps dropping to idle (network too slow?)")
-                    return status
+                    return fail("DAC keeps dropping to idle (network too slow?)")
                 st = exchange(PREPARE); begun = False
-                status["underruns"] = rearms
+                if st["resp"] != b"a":
+                    return fail(_refusal(st, "restart"))
+                status["underruns"] = underruns
         exchange(STOP)
         status.update(playing=False, stopped=True)
         return status
     except OSError as e:
-        status.update(playing=False, error=f"Ether Dream at {ip}:{port} not reachable ({e})")
+        status.update(playing=False,
+                      error=f"Ether Dream at {ip}:{port} not reachable ({e}). Check the DAC is on the LAN.")
         return status
+    except Exception as e:  # noqa: BLE001  — a dead stream must never keep reporting "playing"
+        return fail(f"Laser stream stopped: {e}")
     finally:
         s.close()
 
@@ -150,7 +190,7 @@ def stream(ip, points, pps=30000, seconds=5.0, port=PORT):
     status = stream_frames(ip, [points], fps=30, pps=pps, stop=stop, status={}, port=port)
     timer.cancel()
     if status.get("error"):
-        return {"error": status["error"] + " Check the DAC is on the LAN."}
+        return {"error": status["error"]}
     return {"ok": True, "frames_sent": status.get("frames_streamed", 0), "points": len(points), "pps": pps}
 
 
@@ -160,13 +200,14 @@ if __name__ == "__main__":
     x, y = struct.unpack("<hh", pt[2:6])
     assert x == -32767 and y == 32767, (x, y)
     r16, g16, b16 = struct.unpack("<HHH", pt[6:12])
-    assert (r16, g16, b16) == (255 << 8, 128 << 8, 0), (r16, g16, b16)
+    assert (r16, g16, b16) == (65535, 128 * 257, 0), (r16, g16, b16)
     wc = write_command([{"x": 0, "y": 0, "r": 0, "g": 255, "b": 0}, {"x": .5, "y": -.5, "blank": True}])
     assert wc[0:1] == b"d" and struct.unpack("<H", wc[1:3])[0] == 2 and len(wc) == 3 + 2 * 18
     bc = begin_command(30000, 100)
     assert bc[0:1] == b"b" and struct.unpack("<HI", bc[1:7]) == (100, 30000)
-    # blanked point must be black
-    assert struct.unpack("<HHH", wc[3 + 18 + 6: 3 + 18 + 12]) == (0, 0, 0)
+    # blanked point must be black, with no intensity; unreadable points are dark, not a crash
+    assert struct.unpack("<HHHH", wc[3 + 18 + 6: 3 + 18 + 14]) == (0, 0, 0, 0)
+    assert pack_point(float("nan"), 0, 255, 0, 0) == pack_point(0, 0, 0, 0, 0)
 
     # ---- live streaming loop against the simulator (no hardware) ----
     import os, sys, threading, time
@@ -205,6 +246,21 @@ if __name__ == "__main__":
     late, st_late = run([[]] * 5 + [[dot] * 50], 0.3)     # lit only from 0.5 s
     assert late.lit == 0 and late.points > 0, ("dark lead-in was skipped", late.lit, late.points)
     assert not st_big.get("underruns"), st_big
+    # ---- a DAC that says no: every case ends with a message, none spins or claims to be playing ----
+    def attempt(seconds=0.4, **how):
+        sim = SimDAC(**how); st = {}; ev = threading.Event()
+        th = threading.Thread(target=stream_frames,
+                              kwargs=dict(ip="127.0.0.1", frames=[[dot] * 200], fps=10, stop=ev, status=st, port=sim.port))
+        th.start(); th.join(seconds); alive = th.is_alive(); ev.set(); th.join(timeout=3); sim.close()
+        return sim, st, alive
+    for how, words in (({"le_state": ESTOP}, "emergency stop"), ({"refuse_begin": True}, "points per second"),
+                       ({"refuse_data": True}, "accept points"), ({"estop_after": 1000}, "emergency stop")):
+        sim, st, alive = attempt(1.0, **how)
+        assert not alive and not st.get("playing") and words in (st.get("error") or ""), (how, alive, st)
+        assert sim.commands < 200, (how, sim.commands)
+    left, st_left, alive = attempt(initial_pb=2)         # still "playing" from an earlier session
+    assert alive and not st_left.get("error") and left.began, st_left
+
     once = SimDAC(); r = stream("127.0.0.1", [dot] * 10, seconds=0.2, port=once.port); once.close()
     assert r.get("ok") and once.lit > 0, r
     print("etherdream.py OK — framing verified; live stream:",

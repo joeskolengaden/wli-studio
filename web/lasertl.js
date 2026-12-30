@@ -177,7 +177,7 @@ async function loadILDA(file) {
   try {
     const b64 = await fileToB64(file);
     const j = await (await fetch("/api/import/ild", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ b64 }) })).json();
-    if (!j.ok || !j.count) return toast("No frames found in that .ild.");
+    if (!j.ok || !j.count) return toast(j.error || j.warning || "No frames found in that .ild.", 6000);
     const r4 = (v) => Math.round(v * 1e4) / 1e4;          // finer than a DAC can use, and a much smaller show file
     const frames = j.frames.map((f) => f.paths.map((p) => ({ color: p.color, pts: p.pts.map(([x, y]) => [r4(x), r4(y)]) })));   // dark frames stay: they are part of the timing
     if (!frames.some((pp) => pp.length)) return toast("That .ild had no drawable points.");
@@ -186,7 +186,7 @@ async function loadILDA(file) {
     const en = newEntry({ name: label || "ILDA", type: "art", color: [0, 204, 255], rawPaths: frames.find((pp) => pp.length) });
     if (frames.length > 1) { en.frames = frames; en.animFps = 0; en.name = (label || "ILDA") + " (" + frames.length + "f)"; }  // animFps 0 = stretch across the clip
     insert(en);
-    toast("Imported " + j.count + " frame" + (j.count > 1 ? "s" : "") + " · ILDA fmt " + j.formats.join("/") + ".");
+    toast("Imported " + j.count + " frame" + (j.count > 1 ? "s" : "") + " · ILDA fmt " + j.formats.join("/") + "." + (j.warning ? "\n⚠ " + j.warning : ""), j.warning ? 8000 : 2800);
   } catch (e) { toast("ILDA import failed: " + e.message); }
 }
 function loadImage(img, label) {
@@ -544,6 +544,7 @@ function sendTest() {                                   // one DAC request at a 
     const frame = E.zonePoints(LZ, z.id, 0, { test: UI.test });
     try { const j = await post("/api/laser/dac/start", { ip, frames: [frame], fps: 30, pps: o.pps });
       if (j.error) { toast(j.error, 6000); UI.testOnDac = false; renderMap(); }
+      else watchDac();
     } catch (e) { toast("Lost contact with the WLI Studio server"); UI.testOnDac = false; renderMap(); }
   });
 }
@@ -551,7 +552,7 @@ function testChanged() { if (!UI.testOnDac) return; if (!(mapZone().ip || "").tr
 function startTest() {
   if (!(mapZone().ip || "").trim()) return toast("Enter this zone's DAC IP first.");
   if (!UI.test) UI.test = M.TESTS[0];
-  if (UI.dacPlaying) { UI.dacPlaying = false; $("stream").textContent = "▶ DAC"; $("stream").classList.remove("live"); }
+  if (UI.dacPlaying) dacButtonIdle();
   UI.testOnDac = true; renderMap(); sendTest();
 }
 function stopTest() {
@@ -769,7 +770,7 @@ async function streamDac() {
   const btn = $("stream");
   if (UI.dacPlaying) {                                   // stop the live session
     await post("/api/laser/dac/stop", {});
-    UI.dacPlaying = false; btn.textContent = "▶ DAC"; btn.classList.remove("live");
+    dacButtonIdle();
     toast("DAC stopped.", 3000); return;
   }
   const zid = $("expZone").value, z = LZ.zones.find((x) => x.id === zid) || LZ.zones[0], ip = ($("dacip").value || z.ip).trim();
@@ -783,7 +784,21 @@ async function streamDac() {
   const j = await post("/api/laser/dac/start", { ip, frames, fps: LZ.fps, pps: M.norm(z.out).pps });
   if (j.error) return toast(j.error, 6000);
   UI.dacPlaying = true; btn.textContent = "■ DAC"; btn.classList.add("live");
+  watchDac();
   toast(`Streaming ${frames.length} frames live to ${ip} (looping).`, 5000);
+}
+function dacButtonIdle() { UI.dacPlaying = false; $("stream").textContent = "▶ DAC"; $("stream").classList.remove("live"); }
+let _dacWatch = 0;
+function watchDac() {                     // a stream can fail long after it started: say so, don't keep showing "live"
+  clearInterval(_dacWatch);
+  _dacWatch = setInterval(async () => {
+    if (!UI.dacPlaying && !UI.testOnDac) return clearInterval(_dacWatch);
+    let st; try { st = await post("/api/laser/dac/status", {}); } catch (e) { st = { error: "Lost contact with the WLI Studio server" }; }
+    if ((!UI.dacPlaying && !UI.testOnDac) || (!st.error && st.running !== false)) return;
+    clearInterval(_dacWatch); dacButtonIdle();
+    if (UI.testOnDac) { UI.testOnDac = false; renderMap(); }
+    toast(st.error || "The DAC stream ended.", 8000);
+  }, 1000);
 }
 function fillExpZones() { const s = $("expZone"), cur = s.value; s.innerHTML = options(LZ.zones.map((z) => [z.id, z.name]), cur); }
 

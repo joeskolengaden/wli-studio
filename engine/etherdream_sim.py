@@ -14,17 +14,21 @@ RESP_LEN = 22
 BUFFER_CAP = 1799
 
 
-def _status(pb_state, fullness, rate, count):
-    return struct.pack("<BBBBHHHHII", 2, 1, pb_state, 0, 0, 0, 0,
+def _status(pb_state, fullness, rate, count, le_state=0):
+    return struct.pack("<BBBBHHHHII", 2, le_state, pb_state, 0, 0, 0, 0,
                        int(max(0, min(0xFFFF, fullness))), int(rate), int(count) & 0xFFFFFFFF)
 
 
-def _resp(code, cmd, pb_state, fullness, rate, count):
-    return code + cmd + _status(pb_state, fullness, rate, count)
+def _resp(code, cmd, pb_state, fullness, rate, count, le_state=0):
+    return code + cmd + _status(pb_state, fullness, rate, count, le_state)
 
 
 class SimDAC:
-    def __init__(self, host="127.0.0.1", port=0):
+    def __init__(self, host="127.0.0.1", port=0, le_state=0, initial_pb=0,
+                 refuse_begin=False, refuse_data=False, estop_after=None):
+        self.le_state, self.initial_pb = le_state, initial_pb
+        self.refuse_begin, self.refuse_data, self.estop_after = refuse_begin, refuse_data, estop_after
+        self.commands = 0
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind((host, port))
@@ -50,9 +54,14 @@ class SimDAC:
         conn.settimeout(5.0)
         fullness = 0.0
         rate = 0
-        pb = 1
+        pb = self.initial_pb                           # a real DAC starts idle
         last = time.time()
-        conn.sendall(_resp(b"a", b"?", pb, 0, 0, 0))   # initial broadcast
+
+        def reply(code, cmd):
+            self.commands += 1
+            conn.sendall(_resp(code, cmd, pb, fullness, rate, self.points, self.le_state))
+
+        conn.sendall(_resp(b"a", b"?", pb, 0, 0, 0, self.le_state))   # initial broadcast
         buf = b""
         try:
             while True:
@@ -74,16 +83,22 @@ class SimDAC:
                 while buf:
                     c = buf[0:1]
                     if c == b"p":
-                        buf = buf[1:]; fullness = 0.0; pb = 1; self.prepared = True
-                        conn.sendall(_resp(b"a", b"p", pb, fullness, rate, self.points))
+                        buf = buf[1:]
+                        if self.le_state == 3:
+                            reply(b"!", b"p")
+                        elif pb != 0:                  # only valid from idle
+                            reply(b"I", b"p")
+                        else:
+                            fullness = 0.0; pb = 1; self.prepared = True
+                            reply(b"a", b"p")
                     elif c == b"b":
                         if len(buf) < 7:
                             break
                         _lw, rate = struct.unpack("<HI", buf[1:7]); buf = buf[7:]
                         code = b"I"
-                        if pb == 1 and fullness > 0:   # needs prepare + data first
+                        if pb == 1 and fullness > 0 and not self.refuse_begin:   # needs prepare + data first
                             code = b"a"; self.began = True; pb = 2; last = time.time()
-                        conn.sendall(_resp(code, b"b", pb, fullness, rate, self.points))
+                        reply(code, b"b")
                     elif c == b"d":
                         if len(buf) < 3:
                             break
@@ -92,8 +107,10 @@ class SimDAC:
                         if len(buf) < need:
                             break
                         body, buf = buf[3:need], buf[need:]
-                        if pb == 0:                    # data is refused while idle
-                            conn.sendall(_resp(b"I", b"d", pb, fullness, rate, self.points))
+                        if self.estop_after is not None and self.points >= self.estop_after:
+                            self.le_state, pb = 3, 0
+                        if pb == 0 or self.refuse_data:            # data is refused while idle
+                            reply(b"I", b"d")
                             continue
                         self.lit += sum(1 for k in range(n) if any(body[k * 18 + 6:k * 18 + 12]))
                         if fullness + n > BUFFER_CAP:
@@ -101,13 +118,15 @@ class SimDAC:
                         fullness = min(BUFFER_CAP, fullness + n)
                         self.writes += 1; self.points += n
                         self.max_fullness = max(self.max_fullness, fullness)
-                        conn.sendall(_resp(b"a", b"d", pb, fullness, rate, self.points))
+                        reply(b"a", b"d")
                     elif c == b"?":
                         buf = buf[1:]
-                        conn.sendall(_resp(b"a", b"?", pb, fullness, rate, self.points))
+                        reply(b"a", b"?")
                     elif c == b"s":
-                        buf = buf[1:]; self.stopped = True; pb = 1
-                        conn.sendall(_resp(b"a", b"s", pb, fullness, rate, self.points))
+                        buf = buf[1:]; self.stopped = True
+                        code = b"a" if pb else b"I"
+                        pb = 0
+                        reply(code, b"s")
                     else:
                         buf = buf[1:]                  # unknown byte, skip
         except OSError:

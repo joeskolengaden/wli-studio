@@ -5,6 +5,13 @@ Points come in normalized [-1, 1] space (y up); blanking + last-point flags hand
 """
 import struct
 
+try:
+    from engine.laserpoint import clean_point
+except ImportError:                                   # run directly from inside engine/
+    from laserpoint import clean_point
+
+MAX_FRAMES = 0xFFFF                                   # the header's frame count is 16 bits
+
 
 def _ascii8(s):
     return s.encode("ascii", "replace")[:8].ljust(8, b"\x00")
@@ -25,20 +32,18 @@ def frame_bytes(points, name="LASERART", company="LDSTUDIO", frame=0, total=1):
     n = len(points)
     out = bytearray(_header(5, name, company, n, frame, total))
     for i, p in enumerate(points):
-        x = max(-1.0, min(1.0, float(p["x"])))
-        y = max(-1.0, min(1.0, float(p["y"])))
-        xi = int(round(x * 32767))
-        yi = int(round(y * 32767))
+        x, y, r, g, b, blank = clean_point(p)
         status = 0
         if i == n - 1:
             status |= 0x80                      # last point of frame
-        if p.get("blank"):
+        if blank:
             status |= 0x40                      # blanked (laser off)
-        r = 0 if p.get("blank") else int(p.get("r", 255))
-        g = 0 if p.get("blank") else int(p.get("g", 255))
-        b = 0 if p.get("blank") else int(p.get("b", 255))
-        out += struct.pack(">hhBBBB", xi, yi, status, b & 255, g & 255, r & 255)
+        out += struct.pack(">hhBBBB", int(round(x * 32767)), int(round(y * 32767)), status, b, g, r)
     return bytes(out)
+
+
+def _lit(points):
+    return sum(0 if clean_point(p)[5] else 1 for p in points)
 
 
 def write_ild(path, points, name="LASERART", company="LDSTUDIO"):
@@ -46,7 +51,7 @@ def write_ild(path, points, name="LASERART", company="LDSTUDIO"):
     data += _header(5, name, company, 0, 1, 1)      # 0-record header = end of file
     with open(path, "wb") as f:
         f.write(data)
-    lit = sum(0 if p.get("blank") else 1 for p in points)
+    lit = _lit(points)
     return {"path": path, "points": len(points), "lit": lit, "blank": len(points) - lit,
             "bytes": len(data), "format": 5}
 
@@ -54,14 +59,17 @@ def write_ild(path, points, name="LASERART", company="LDSTUDIO"):
 def write_ild_anim(path, frames, name="LASERTL", company="WLISTUDIO"):
     """frames: list of point-lists. Writes a multi-frame ILDA animation (each frame
     a format-5 section with frame/total set), then a 0-record EOF header."""
-    frames = [f for f in frames]
+    frames = list(frames) or [[]]               # a file needs at least one frame
     total = len(frames)
+    if total > MAX_FRAMES:
+        raise ValueError("An .ild file holds at most %d frames (about 36 minutes at 30 fps); "
+                         "this timeline has %d. Export a shorter one." % (MAX_FRAMES, total))
     data = bytearray()
     lit = 0
     for i, pts in enumerate(frames):
         data += frame_bytes(pts, name, company, i, total)
-        lit += sum(0 if p.get("blank") else 1 for p in pts)
-    data += _header(5, name, company, 0, total, total)   # 0-record header = end of animation
+        lit += _lit(pts)
+    data += _header(5, name, company, 0, 0, total)       # 0-record header = end of animation
     with open(path, "wb") as f:
         f.write(data)
     pts_total = sum(len(f) for f in frames)
@@ -107,4 +115,18 @@ if __name__ == "__main__":
     got = read_ild(open(p3, "rb").read())
     os.remove(p3)
     assert got["count"] == 3 and not got["frames"][1]["paths"] and got["frames"][2]["paths"], got
+    # out-of-range colours clamp (never wrap), unreadable points are switched off
+    def rec(pt):
+        return struct.unpack(">hhBBBB", frame_bytes([pt])[32:40])
+    assert rec({"x": 0, "y": 0, "r": 256, "g": -1, "b": 0})[3:] == (0, 0, 255)     # b, g, r
+    for bad in ({"x": float("nan"), "y": 0}, {"x": None, "y": 0}, {"y": 0}, {"x": 0, "y": 0, "r": "x"}):
+        assert rec(bad) == (0, 0, 0xC0, 0, 0, 0), (bad, rec(bad))
+    p4 = os.path.join(tempfile.gettempdir(), "_ildedge.ild")
+    assert write_ild_anim(p4, [])["frames"] == 1
+    try:
+        write_ild_anim(p4, [[]] * (MAX_FRAMES + 1))
+        raise AssertionError("over-long animation accepted")
+    except ValueError as e:
+        assert "65535" in str(e)
+    os.remove(p4)
     print("ildawriter.py OK —", info, "| anim:", ainfo)
