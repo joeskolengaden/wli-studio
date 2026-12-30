@@ -91,9 +91,22 @@ table.cal td,table.cal th{padding:1px;text-align:center;font-weight:400}
 .cvbar:empty{display:none}
 #view{touch-action:none}
 #timeline{touch-action:none}
+dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:16px;width:min(520px,92vw)}
+dialog::backdrop{background:rgba(0,0,0,.6)}
+dialog h3{margin:0 0 6px;font-size:15px}
+dialog p{margin:6px 0;color:var(--soft);font-size:12px}
+#fppOut{white-space:pre-wrap;font-family:var(--mono);font-size:11px;max-height:40vh;overflow:auto;margin:8px 0 0}
 </style>
 </head>
 <body>
+<dialog id="fppDlg">
+  <h3>Play this laser show from FPP</h3>
+  <p>The controller needs the <b>LaserDAC</b> plugin and an Ether Dream. Each laser becomes an <code>.ild</code> file named after the sequence that starts it.</p>
+  <div class="row"><label for="fppName">Sequence name</label><input type="text" id="fppName"></div>
+  <div class="row"><label for="fppHost">Controller address</label><input type="text" id="fppHost" placeholder="fpp.local"></div>
+  <div class="row btns"><button id="fppSend" class="pri">Export and send</button><button id="fppExport">Export only</button><span class="sp" style="flex:1"></span><button id="fppClose">Close</button></div>
+  <pre id="fppOut" aria-live="polite"></pre>
+</dialog>
 <div class="app">
   <div class="top">
     <div class="logo">Laser<b>Timeline</b></div>
@@ -111,9 +124,11 @@ table.cal td,table.cal th{padding:1px;text-align:center;font-weight:400}
     <input type="text" id="name" value="lasershow" style="width:96px">
     <button id="export" class="sm">Export .ild</button>
     <label class="chk" style="font-size:12px;color:var(--soft)" title="Export with this zone's size, warp, masks and colour calibration applied"><input type="checkbox" id="expMapped" checked> mapped</label>
+    <button id="fpp" class="sm" title="Make every laser's .ild and send the show to a Falcon Player controller">⇪ FPP…</button>
     <button id="savetoshow" class="sm" title="Save this laser timeline into the show file so it plays together with DMX from the Sequencer">⇧ Into show</button>
     <button id="loadfromshow" class="sm" title="Load the laser timeline stored in a show file">⇩ From show</button>
-    <input type="text" id="dacip" placeholder="Ether Dream IP" style="width:116px">
+    <input type="text" id="dacip" list="dacs" placeholder="Ether Dream IP" style="width:116px"><datalist id="dacs"></datalist>
+    <button id="findDac" class="sm" title="Look for Ether Dream DACs on your network">Find</button>
     <button id="stream" class="sm">▶ DAC</button>
   </div>
 

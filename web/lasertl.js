@@ -185,6 +185,10 @@ async function loadILDA(file) {
     // ILDA points are already a consistent [-1,1] field: keep as-is (no per-frame renormalize = no jitter)
     const en = newEntry({ name: label || "ILDA", type: "art", color: [0, 204, 255], rawPaths: frames.find((pp) => pp.length) });
     if (frames.length > 1) { en.frames = frames; en.animFps = 0; en.name = (label || "ILDA") + " (" + frames.length + "f)"; }  // animFps 0 = stretch across the clip
+    if (frames.length > 1 && j.fps) {                      // the file says how fast it was: keep that timing
+      en.animFps = clamp(j.fps, 1, 60); en.tEnd = en.tStart + frames.length / j.fps;
+      if (en.tEnd > LZ.dur) { LZ.dur = Math.min(600, Math.ceil(en.tEnd)); $("dur").value = LZ.dur; }
+    }
     insert(en);
     toast("Imported " + j.count + " frame" + (j.count > 1 ? "s" : "") + " · ILDA fmt " + j.formats.join("/") + "." + (j.warning ? "\n⚠ " + j.warning : ""), j.warning ? 8000 : 2800);
   } catch (e) { toast("ILDA import failed: " + e.message); }
@@ -766,6 +770,66 @@ async function exportIld() {
   const j = await post("/api/export/ild-anim", { name, frames: pts, fps: LZ.fps });
   toast(j.ok ? `Exported ${j.frames} frames (${j.points} pts) → ${j.path}` : "Export failed: " + (j.error || ""), 6000);
 }
+// ---------- play it on FPP (LaserDAC plugin) ----------
+function sequenceName() {                                   // inside the Sequencer, the show's own name is the .fseq's name
+  if (EMBED) try { return parent.document.getElementById("showName").value; } catch (e) {}
+  return $("name").value;
+}
+function openFpp() {
+  $("fppName").value = fileSafe(sequenceName()).trim() || "lasershow";
+  $("fppHost").value = localStorage.getItem("wli_fpp_host") || "fpp.local";
+  $("fppOut").textContent = "";
+  $("fppDlg").showModal();
+}
+async function exportForFpp(send) {
+  const name = fileSafe($("fppName").value).trim() || "lasershow", host = $("fppHost").value.trim(), lines = [];
+  const say = (extra) => { $("fppOut").textContent = lines.concat(extra || []).join("\n"); };
+  if (send && /[^A-Za-z0-9_\s\-~,;\[\]().]|\.\./.test(name)) return say("⚠ FPP removes some characters from file names. Use only English letters, numbers, spaces, - and _ in the sequence name.");
+  const buttons = [$("fppSend"), $("fppExport")];
+  buttons.forEach((b) => (b.disabled = true));
+  try {
+    for (let i = 0; i < LZ.zones.length; i++) {
+      const z = LZ.zones[i], pps = M.norm(z.out).pps;
+      say("Rendering " + z.name + "…"); await new Promise((r) => setTimeout(r, 30));
+      let most = 0, lit = 0;
+      const frames = E.renderZoneFrames(LZ, z.id, LZ.dur, LZ.fps, { mapped: $("expMapped").checked, ignoreMute: true })
+        .map((f) => f.map((p) => ({ x: p.x, y: p.y, r: p.r | 0, g: p.g | 0, b: p.b | 0, blank: !!p.blank })));
+      for (const f of frames) { most = Math.max(most, f.length); lit += f.some((p) => !p.blank) ? 1 : 0; }
+      const j = await post("/api/export/ild-anim", { name: name + "_Laser" + (i + 1), frames, fps: LZ.fps });
+      if (!j.ok) throw new Error(j.error || "export failed");
+      const hz = most ? pps / most : 0;
+      lines.push(`${z.name}: ${name}_Laser${i + 1}.ild, ${(j.bytes / 1048576).toFixed(1)} MB` +
+        (!lit ? "  ⚠ nothing is drawn on this laser" : hz < 24 ? `  ⚠ busiest frame is ${most} points, ${hz.toFixed(0)} a second: it will flicker` : ""));
+    }
+    const seconds = Math.round(LZ.dur * LZ.fps) / LZ.fps;
+    const blank = await post("/api/laser/blank-fseq", { name, seconds });
+    if (!blank.ok) throw new Error(blank.error || "could not make the sequence");
+    lines.push(blank.kept ? `${name}.fseq: using the one already exported` : `${name}.fseq: blank, to start the laser show`);
+    if (send) {
+      say("Sending to " + host + "…");
+      const r = await post("/api/fpp/send", { host, name, lasers: LZ.zones.length, seconds });
+      if (!r.ok) throw new Error(r.error || "send failed");
+      localStorage.setItem("wli_fpp_host", host);
+      lines.push("", ...r.done, ...r.warnings.map((w) => "⚠ " + w), "", `Now play "${name}" on the controller.`);
+    } else lines.push("", "The files are in your WLI Studio projects folder.");
+    say();
+  } catch (e) { say("⚠ " + e.message); }
+  finally { buttons.forEach((b) => (b.disabled = false)); }
+}
+async function findDacs() {
+  const btn = $("findDac"); btn.disabled = true;
+  toast("Looking for Ether Dream DACs…", 2000);
+  try {
+    const j = await post("/api/laser/dac/discover", {});
+    if (!j.ok) return toast(j.error, 6000);
+    if (!j.dacs.length) return toast("No Ether Dream found. Check it is powered and on the same network, or type its address.", 6000);
+    $("dacs").textContent = "";
+    j.dacs.forEach((d) => { const o = document.createElement("option"); o.value = d.ip; o.label = d.mac; $("dacs").appendChild(o); });
+    if (!j.dacs.some((d) => d.ip === $("dacip").value.trim())) $("dacip").value = j.dacs[0].ip;
+    toast(`Found ${j.dacs.length}: ` + j.dacs.map((d) => d.ip + (d.light_engine_state === 3 ? " (emergency stop)" : "")).join(", "), 6000);
+  } catch (e) { toast("Could not search: " + e.message); }
+  finally { btn.disabled = false; }
+}
 async function streamDac() {
   const btn = $("stream");
   if (UI.dacPlaying) {                                   // stop the live session
@@ -865,6 +929,11 @@ function wire() {
   $("savetoshow").onclick = saveToShow;
   $("loadfromshow").onclick = loadFromShow;
   $("stream").onclick = streamDac;
+  $("findDac").onclick = findDacs;
+  $("fpp").onclick = openFpp;
+  $("fppSend").onclick = () => exportForFpp(true);
+  $("fppExport").onclick = () => exportForFpp(false);
+  $("fppClose").onclick = () => $("fppDlg").close();
   addEventListener("keydown", (ev) => {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) && !/^(range|checkbox|radio|color)$/.test(ev.target.type);
     if (typing) return;

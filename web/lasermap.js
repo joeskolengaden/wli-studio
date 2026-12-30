@@ -26,7 +26,7 @@
     keyX: 0, keyY: 0, bowX: 0, bowY: 0, shearX: 0, shearY: 0,
     gridN: 2, grid: identityGrid(2), persp: false, masks: [],
     calR: CAL_IN.slice(), calG: CAL_IN.slice(), calB: CAL_IN.slice(), colorShift: 0,
-    pps: 30000, maxPoints: 3000, spacing: 0.014, blank: 4, dwell: 2, corner: 2,
+    pps: 30000, maxPoints: 1200, spacing: 0.014, blank: 4, dwell: 2, corner: 2,
   });
 
   // fill in anything a show file does not have, and keep every number in range

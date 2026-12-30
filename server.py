@@ -13,6 +13,7 @@ Serves the web UI and provides output endpoints:
 Binds to 127.0.0.1 only, and refuses requests from other websites. Run:  python3 server.py  [port]
 """
 import json
+import math
 import os
 import signal
 import sys
@@ -103,6 +104,21 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=ut
 # any language and punctuation is fine in a show name; only path/reserved characters are not
 SAFE = re.compile(r'^(?![. ])[^/\\:*?"<>|\x00-\x1f]{1,100}$')
 MAX_BODY = 1024 * 1024 * 1024      # a long multi-universe show is a few hundred MB of JSON
+
+
+def is_blank_fseq(path):
+    """True for the all-dark uncompressed sequences _blank_fseq writes."""
+    with open(path, "rb") as f:
+        head = f.read(32)
+        if len(head) < 32 or head[:4] != b"PSEQ" or head[20] & 15:
+            return False
+        f.seek(head[4] | head[5] << 8)
+        while True:
+            block = f.read(1 << 20)
+            if not block:
+                return True
+            if block.count(0) != len(block):
+                return False
 
 
 def read_json(path):
@@ -218,6 +234,12 @@ class H(BaseHTTPRequestHandler):
                 return self._ai(self._body())
             if p == "/api/laser/stream":
                 return self._laser_stream(self._body())
+            if p == "/api/laser/dac/discover":
+                return self._dac_discover()
+            if p == "/api/laser/blank-fseq":
+                return self._blank_fseq(self._body())
+            if p == "/api/fpp/send":
+                return self._fpp_send(self._body())
             if p == "/api/laser/dac/start":
                 return self._dac_start(self._body())
             if p == "/api/laser/dac/stop":
@@ -288,6 +310,50 @@ class H(BaseHTTPRequestHandler):
         extra = {"company": "WLI@%d" % fps} if 0 < fps < 1000 else {}
         info = write_ild_anim(path, frames, name=name[:8].upper(), **extra)
         return self._send(200, {"ok": True, **info})
+
+    def _dac_discover(self):
+        from engine.etherdream import discover
+        try:
+            return self._send(200, {"ok": True, "dacs": discover()})
+        except OSError as e:
+            return self._send(200, {"ok": False, "error": "Cannot listen for DACs (%s). "
+                                    "Close other laser software, or type the address." % e})
+
+    def _blank_fseq(self, b):
+        """A dark sequence to start a laser-only show on FPP. Never replaces a sequence with real data in it."""
+        name, seconds = str(b.get("name", "")), float(b.get("seconds", 0))
+        if not SAFE.match(name) or not 0 < seconds <= 3600:
+            return self._send(400, {"error": "need a name and a length of up to an hour"})
+        path = os.path.join(PROJECTS, name + ".fseq")
+        if os.path.exists(path) and not is_blank_fseq(path):
+            return self._send(200, {"ok": True, "kept": True, "path": path})
+        step = 50
+        write_fseq(path, [bytes(512)] * math.ceil(seconds * 1000 / step), 512, step)
+        return self._send(200, {"ok": True, "kept": False, "path": path})
+
+    def _fpp_send(self, b):
+        """Upload the exported laser files (and, if the controller lacks it, the sequence) to FPP."""
+        from engine.fpp import send_show
+        name, lasers = str(b.get("name", "")), int(b.get("lasers", 0))
+        if not SAFE.match(name) or not 1 <= lasers <= 16:
+            return self._send(400, {"error": "need a show name and 1 to 16 lasers"})
+        files = []
+        for i in range(1, lasers + 1):
+            path = os.path.join(PROJECTS, "%s_Laser%d.ild" % (name, i))
+            if not os.path.exists(path):
+                return self._send(400, {"error": "Export the laser files first (%s is missing)." % os.path.basename(path)})
+            with open(path, "rb") as f:                  # LaserDAC plays <sequence>.ild on its first laser
+                files.append(("%s.ild" % name if i == 1 else "%s_Laser%d.ild" % (name, i), f.read()))
+        fseq = None
+        path = os.path.join(PROJECTS, name + ".fseq")
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                fseq = f.read()
+        try:
+            r = send_show(str(b.get("host", "")), name, files, fseq=fseq, seconds=float(b.get("seconds", 0)))
+        except ValueError as e:
+            return self._send(400, {"error": str(e)})
+        return self._send(200, {"ok": True, **r})
 
     def _import_ild(self, b):
         """Parse an uploaded .ild (base64 in b['b64']) into frames of coloured paths."""

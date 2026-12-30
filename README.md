@@ -210,6 +210,12 @@ Mapping is saved with the **show** file, so it applies to every sequence you pla
 
 **Export .ild** writes ILDA Format 5 (tick **mapped** to include the projector correction), and **▶ DAC** streams live. **⇧ Into show / ⇩ From show** move the laser timeline into and out of a sequence file.
 
+#### Play it from FPP
+
+With the [LaserDAC](https://github.com/joeskolengaden/LaserDAC) plugin, a Falcon Player controller can run the laser show by itself. Press **⇪ FPP…**, enter the sequence name and the controller's address, then **Export and send**. Each laser becomes an `.ild` file, and a laser-only show also gets a blank `.fseq` to start it. A sequence already on the controller is never replaced. Use letters, numbers, spaces, `-` and `_` in the name, because FPP removes other characters.
+
+**Find**, next to the DAC address, lists the Ether Dreams on your network.
+
 ### Laser Art — drawing → laser
 
 ![Laser Art](docs/screenshots/04-laser-art.png)
@@ -344,7 +350,8 @@ make test
 |---|---|
 | `server.py` | Local HTTP server + API (DMX output, exports, show player, save/load) |
 | `engine/sacn.py`, `engine/artnet.py` | sACN/E1.31 and Art-Net senders |
-| `engine/etherdream.py` | Ether Dream DAC streaming |
+| `engine/etherdream.py` | Ether Dream DAC streaming and discovery |
+| `engine/fpp.py` | Sending a laser show to an FPP controller |
 | `engine/showplayer.py` | Unified, time-locked DMX + multi-laser playback |
 | `engine/timecode.py` | LTC / MTC timecode decode |
 | `engine/fseqwriter.py`, `engine/ildawriter.py` | FSEQ v2 and ILDA writers |

@@ -53,18 +53,23 @@
     const b = bbox(paths), m = Math.max(b.w, b.h) || 1;
     return paths.map((p) => ({ color: p.color, pts: p.pts.map(([x, y]) => [(x - b.x0 - b.w / 2) / m, -((y - b.y0 - b.h / 2) / m)]) }));
   }
+  // Nearest-first drawing order. A closed outline can be entered at any of its points, so it starts
+  // at the one nearest the beam; an open stroke is drawn from whichever end is nearer.
   function orderPaths(paths) {
     if (paths.length < 2) return paths;
     const used = new Array(paths.length).fill(false), out = []; let pos = paths[0].pts[0];
+    const gap = (q) => Math.hypot(q[0] - pos[0], q[1] - pos[1]);
+    const closed = paths.map((p) => { const a = p.pts[0], b = p.pts[p.pts.length - 1]; return p.pts.length > 3 && Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.002; });
     for (let n = 0; n < paths.length; n++) {
-      let bi = -1, bd = 1e9;
+      let bi = -1, bd = 1e9, bk = 0;
       for (let i = 0; i < paths.length; i++) { if (used[i]) continue;
-        const s = paths[i].pts[0], e = paths[i].pts[paths[i].pts.length - 1];
-        const d = Math.min(Math.hypot(s[0] - pos[0], s[1] - pos[1]), Math.hypot(e[0] - pos[0], e[1] - pos[1]));
-        if (d < bd) { bd = d; bi = i; } }
+        const pts = paths[i].pts, last = pts.length - 1;
+        if (closed[i]) { const hop = Math.max(1, Math.floor(last / 64));          // ~64 candidates is close enough
+          for (let k = 0; k < last; k += hop) { const d = gap(pts[k]); if (d < bd) { bd = d; bi = i; bk = k; } } }
+        else { const s = gap(pts[0]), e = gap(pts[last]), d = Math.min(s, e); if (d < bd) { bd = d; bi = i; bk = e < s ? -1 : 0; } } }
       used[bi] = true; let p = paths[bi];
-      const e = p.pts[p.pts.length - 1], s = p.pts[0];
-      if (Math.hypot(e[0] - pos[0], e[1] - pos[1]) < Math.hypot(s[0] - pos[0], s[1] - pos[1])) p = { ...p, pts: p.pts.slice().reverse() };
+      if (bk < 0) p = { ...p, pts: p.pts.slice().reverse() };
+      else if (bk > 0) p = { ...p, pts: p.pts.slice(bk, -1).concat(p.pts.slice(0, bk + 1)) };
       out.push(p); pos = p.pts[p.pts.length - 1];
     }
     return out;
@@ -142,7 +147,7 @@
     if (entry.frames && entry.frames.length) {
       const nf = entry.frames.length;
       let idx;
-      if (entry.animFps && entry.animFps > 0) idx = Math.floor(lt * entry.animFps) % nf;     // loop at source fps
+      if (entry.animFps && entry.animFps > 0) idx = Math.floor(lt * entry.animFps + 1e-6) % nf;     // loop at source fps
       else idx = Math.min(nf - 1, Math.floor(lt / dur * nf));
       src = entry.frames[idx] || [];
     }
@@ -286,6 +291,11 @@
         }
         if (!joined(n + 1)) for (let i = 0; i < anchorLit; i++) out.push(lit(e, ce));            // lit anchor
         prev = e;
+      }
+      // a frame repeats until the next one: walk back to its start with the beam off, instead of jumping
+      if (out.length > 1 && opts.closeLoop !== false) {
+        const a = out[out.length - 1], b = out[0], dist = Math.hypot(b.x - a.x, b.y - a.y), steps = Math.ceil(dist / blankSpacing);
+        if (steps > 1) for (let i = 1; i < steps; i++) out.push({ x: a.x + (b.x - a.x) * i / steps, y: a.y + (b.y - a.y) * i / steps, blank: true });
       }
       if (out.length <= maxP || pass === 1) return out;
       step = spacing * out.length / maxP * 1.05;

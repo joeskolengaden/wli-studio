@@ -24,7 +24,7 @@ ENGINE = os.path.join(ROOT, "engine")
 
 # modules with a self-test __main__ (exclude: __init__, ai=needs API key, etherdream_sim=long-running server)
 ENGINE_TESTS = ["timecode", "ai_offline", "presets", "etherdream", "ildareader",
-                "ildawriter", "importers", "xlights", "fseqwriter", "sacn", "artnet"]
+                "ildawriter", "importers", "xlights", "fseqwriter", "sacn", "artnet", "fpp"]
 
 GREEN, RED, DIM, RST = "\033[32m", "\033[31m", "\033[2m", "\033[0m"
 passed = failed = 0
@@ -105,6 +105,25 @@ def run_api_tests():
                      "channels": [{"role": "red"}, {"role": "green"}, {"role": "blue"}]},
                     {"id": "h1", "name": "Head 1", "caps": {"moves": True},
                      "channels": [{"role": "pan"}, {"role": "tilt"}, {"role": "dimmer"}]}]
+
+        # laser-only helpers: blank sequence never replaces real data; bad input is refused
+        try:
+            made = post(base + "/api/laser/blank-fseq", {"name": "Laser Show", "seconds": 2.5})
+            again = post(base + "/api/laser/blank-fseq", {"name": "Laser Show", "seconds": 4})
+            post(base + "/api/export/fseq", {"name": "Real", "channel_count": 3, "step_ms": 50, "frames": [[9, 9, 9]]})
+            real = post(base + "/api/laser/blank-fseq", {"name": "Real", "seconds": 4})
+            size = os.path.getsize(made["path"])
+            good = not made["kept"] and not again["kept"] and real["kept"] and size == 32 + 80 * 512
+            ok("blank sequence for laser-only shows") if good else bad("blank-fseq", "%s %s %s" % (made, real, size))
+        except Exception as e: bad("blank-fseq", str(e)[:80])
+        for route, body in (("/api/laser/blank-fseq", {"name": "../x", "seconds": 1}),
+                            ("/api/fpp/send", {"name": "NotExported", "lasers": 1, "host": "127.0.0.1:9"}),
+                            ("/api/fpp/send", {"name": "x", "lasers": 99, "host": "a"})):
+            try:
+                post(base + route, body); bad("refuse " + route, "accepted " + str(body))
+            except urllib.error.HTTPError as e:
+                ok("refuses bad " + route) if e.code == 400 else bad("refuse " + route, str(e.code))
+            except Exception as e: bad("refuse " + route, str(e)[:80])
 
         # auto-presets
         try:

@@ -293,5 +293,22 @@ test("strokes that touch are drawn straight through, with no extra blanking", ()
   assert.ok(apart.some((p) => p.blank && p.x > -0.05 && p.x < 0.05), "a real gap is still crossed with the beam off");
 });
 
+test("a frame walks back to its start with the beam off, never jumping", () => {
+  const line = (a, b) => ({ color: [255, 0, 0], pts: [a, b] });
+  for (const paths of [[line([-0.9, -0.9], [-0.5, -0.9]), line([0.9, 0.9], [0.5, 0.9])], [line([-0.9, 0], [0.9, 0])]]) {
+    const pts = E.buildPoints(paths, { spacing: 0.02 });
+    for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length];
+      assert.ok(Math.hypot(a.x - b.x, a.y - b.y) <= 0.121, "jump " + Math.hypot(a.x - b.x, a.y - b.y) + " at " + i); }
+  }
+});
+test("a closed outline is entered at the point nearest the beam", () => {
+  const box = { color: [255, 0, 0], pts: [[0.8, 0.5], [0.8, -0.5], [0.2, -0.5], [0.2, 0.5], [0.8, 0.5]] };
+  const lead = { color: [0, 0, 255], pts: [[-0.8, -0.5], [0.0, -0.5]] };
+  const pts = E.buildPoints([lead, box], { spacing: 0.02 }), first = pts.find((p) => p.r === 255);
+  near(first.x, 0.2, 0.05, "entry x"); near(first.y, -0.5, 0.05, "entry y");
+  const red = pts.filter((p) => p.r === 255);
+  for (const [x, y] of box.pts) assert.ok(red.some((p) => Math.hypot(p.x - x, p.y - y) < 0.05), "corner lost " + x + "," + y);
+});
+
 console.log(`laser_test.js: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

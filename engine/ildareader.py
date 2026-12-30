@@ -15,6 +15,7 @@ Formats handled:
 z is dropped (we project in the engine). Points are split into lit paths on the
 blanking bit (0x40); the last-point bit (0x80) is informational.
 """
+import re
 import struct
 
 HEADER = 32
@@ -94,6 +95,7 @@ def read_ild(data, norm=32768.0):
     formats = set()
     palettes = {}                                # the standard keeps one palette per projector
     warning = None
+    note = re.match(rb"WLI@(\d{1,3})", data[16:24])      # our exporter records the frame rate here
     off = 0
     n = len(data)
     while off < n:
@@ -142,7 +144,8 @@ def read_ild(data, norm=32768.0):
             pts.append((x, y, status, col))
         if pts:
             frames.append({"paths": _points_to_paths(pts)})
-    return {"frames": frames, "count": len(frames), "formats": sorted(formats), "warning": warning}
+    return {"frames": frames, "count": len(frames), "formats": sorted(formats), "warning": warning,
+            "fps": int(note.group(1)) if note else 0}
 
 
 if __name__ == "__main__":
@@ -156,8 +159,11 @@ if __name__ == "__main__":
             {"x": 0.5 - i * 0.1, "y": -0.5, "r": 255, "g": 0, "b": 0},
             {"x": 0.5, "y": 0.5, "r": 0, "g": 255, "b": 0}] for i in range(4)]
     p = os.path.join(tempfile.gettempdir(), "_ildrt.ild")
+    ildawriter.write_ild_anim(p, src, company="WLI@25")
+    assert read_ild(open(p, "rb").read())["fps"] == 25
     ildawriter.write_ild_anim(p, src)
     out = read_ild(open(p, "rb").read())
+    assert out["fps"] == 0
     os.remove(p)
     assert out["count"] == 4, out["count"]
     assert out["formats"] == [5], out["formats"]

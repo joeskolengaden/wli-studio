@@ -73,6 +73,7 @@ def _read_resp(s):
 
 
 CHUNK = 600              # points per write; a frame larger than the DAC buffer goes out in pieces
+MIN_WRITE = 200          # a tiny frame is repeated up to this: one write per few points cannot keep up
 # an empty frame is a real, dark moment in the show — send blanked points so timing holds
 DARK_FRAME = [{"x": 0.0, "y": 0.0, "blank": True}] * 100
 
@@ -136,6 +137,8 @@ def stream_frames(ip, frames, fps=30, pps=30000, stop=None, status=None,
             if pos >= len(pts):                          # frame finished → pick the one for "now"
                 idx = int(now_fn() * fps) % len(frames)
                 pts, pos = frames[idx], 0
+                if len(pts) < MIN_WRITE:
+                    pts = pts * -(-MIN_WRITE // len(pts))
                 fs += 1
             chunk = pts[pos:pos + CHUNK]
             if BUFFER_CAP - st["buffer_fullness"] >= len(chunk):
@@ -175,6 +178,42 @@ def stream_frames(ip, frames, fps=30, pps=30000, stop=None, status=None,
         return status
     except Exception as e:  # noqa: BLE001  — a dead stream must never keep reporting "playing"
         return fail(f"Laser stream stopped: {e}")
+    finally:
+        s.close()
+
+
+DISCOVERY_PORT = 7654
+
+
+def parse_broadcast(data, ip):
+    """One of the once-a-second announcements an Ether Dream sends, or None if it is not one."""
+    if len(data) < 16 + STATUS_LEN:
+        return None
+    hw, sw, buffer_capacity, max_pps = struct.unpack("<HHHI", data[6:16])
+    st = data[16:16 + STATUS_LEN]
+    return {"ip": ip, "mac": data[:6].hex(":"), "max_pps": max_pps, "buffer": buffer_capacity,
+            "light_engine_state": st[1], "playback_state": st[2]}
+
+
+def discover(timeout=1.6, port=DISCOVERY_PORT, bind=""):
+    """Listen for Ether Dreams on the local network. Returns one entry per DAC."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):              # share the port with other laser software
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        s.bind((bind, port))
+        found, end = {}, time.time() + timeout
+        while time.time() < end:
+            s.settimeout(max(0.01, end - time.time()))
+            try:
+                data, addr = s.recvfrom(128)
+            except socket.timeout:
+                break
+            dac = parse_broadcast(data, addr[0])
+            if dac:
+                found[dac["mac"]] = dac
+        return sorted(found.values(), key=lambda d: d["mac"])
     finally:
         s.close()
 
@@ -260,6 +299,32 @@ if __name__ == "__main__":
         assert sim.commands < 200, (how, sim.commands)
     left, st_left, alive = attempt(initial_pb=2)         # still "playing" from an earlier session
     assert alive and not st_left.get("error") and left.began, st_left
+
+    for n in (1, 2):                                     # tiny frames must not starve the DAC
+        sim = SimDAC(); st = {}; ev = threading.Event()
+        th = threading.Thread(target=stream_frames, kwargs=dict(ip="127.0.0.1", frames=[[dot] * n], fps=30, stop=ev,
+                                                                  status=st, port=sim.port))
+        th.start(); time.sleep(0.6); ev.set(); th.join(timeout=3); sim.close()
+        assert not st.get("underruns") and not st.get("error") and sim.commands < 500, (n, st, sim.commands)
+
+    # ---- discovery ----
+    beacon = bytes.fromhex("0050c2aabbcc") + struct.pack("<HHHI", 2, 2, 1799, 100000) + bytes([0, 0, 2]) + bytes(17)
+    assert len(beacon) == 36
+    got = parse_broadcast(beacon, "10.0.0.5")
+    assert got == {"ip": "10.0.0.5", "mac": "00:50:c2:aa:bb:cc", "max_pps": 100000, "buffer": 1799,
+                   "light_engine_state": 0, "playback_state": 2}, got
+    assert parse_broadcast(beacon[:30], "x") is None
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); probe.bind(("127.0.0.1", 0))
+    free = probe.getsockname()[1]; probe.close()
+    def announce():
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        for _ in range(6):
+            time.sleep(0.05)
+            u.sendto(b"junk", ("127.0.0.1", free)); u.sendto(beacon, ("127.0.0.1", free))
+        u.close()
+    threading.Thread(target=announce, daemon=True).start()
+    seen = discover(0.6, port=free, bind="127.0.0.1")
+    assert [d["mac"] for d in seen] == ["00:50:c2:aa:bb:cc"], seen
 
     once = SimDAC(); r = stream("127.0.0.1", [dot] * 10, seconds=0.2, port=once.port); once.close()
     assert r.get("ok") and once.lit > 0, r
