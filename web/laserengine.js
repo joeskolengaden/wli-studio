@@ -1,17 +1,21 @@
 "use strict";
 /* Laser timeline engine (pure, no DOM — unit-testable).
  * An "entry" is one animatable laser clip (text or imported art) assigned to a
- * zone. This module turns entries + a time t into coloured laser point streams
- * per zone. Pipeline per entry at time t:
- *   base content paths  ->  effect (wave/wiggle/glitch/scroll/typewriter)
- *                       ->  2D/3D projection  ->  keyframed transform
- *                       ->  points (resample + blanking + corner dwell + order)
+ * one or more zones. This module turns entries + a time t into coloured laser
+ * point streams per zone. Pipeline:
+ *   clip content  ->  effect stack (laserfx.js)  ->  2D/3D projection
+ *                 ->  keyframed transform + modulators + fades
+ *                 ->  routing (which zones, delay/chase/mirror)
+ *                 ->  points (resample + blanking + corner dwell + order)
+ *                 ->  projector mapping (lasermap.js)
  * Coordinates: content space is centred on 0 (~unit); output is field space
  * x,y in [-1,1], y up. */
 
 (function (root) {
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const TAU = Math.PI * 2;
+  const FX = typeof module !== "undefined" && module.exports ? require("./laserfx.js") : root.LaserFX;
+  const MAP = typeof module !== "undefined" && module.exports ? require("./lasermap.js") : root.LaserMap;
 
   // ---- geometry ----
   function rdp(pts, tol) {
@@ -66,47 +70,6 @@
     return out;
   }
 
-  // ---- deterministic pseudo-noise (for wiggle/glitch) ----
-  function hash(n) { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); }       // 0..1
-  function snoise(n) { return hash(n) * 2 - 1; }                                                           // -1..1
-
-  // ---- effects (content space, time-parametric) ----
-  function applyEffect(paths, entry, lt) {        // lt = local time within entry (seconds)
-    const e = entry.effect || "none";
-    if (e === "none") return paths;
-    const amp = entry.effAmp != null ? entry.effAmp : 0.15;
-    const freq = entry.effFreq != null ? entry.effFreq : 2;
-    const spd = entry.effSpeed != null ? entry.effSpeed : 1;
-    const b = bbox(paths), w = b.w || 1;
-    if (e === "wave")
-      return paths.map((p) => ({ color: p.color, pts: p.pts.map(([x, y]) => [x, y + amp * Math.sin(freq * (x / w) * TAU + spd * lt * TAU)]) }));
-    if (e === "wiggle")
-      return paths.map((p, pi) => ({ color: p.color, pts: p.pts.map(([x, y], qi) => {
-        const seed = pi * 7.3 + qi * 1.1, ph = spd * lt * 3;
-        return [x + amp * 0.5 * snoise(seed + ph), y + amp * 0.5 * snoise(seed + 50 + ph)]; }) }));
-    if (e === "glitch") {
-      const step = Math.max(1, Math.floor(spd * lt * 8));                // changes a few times/sec
-      return paths.map((p, pi) => {
-        const band = Math.floor((p.pts[0][1] - b.y0) / (b.h || 1) * 6);
-        const k = hash(band * 13 + step * 2.7);
-        if (k > 0.82) return { color: p.color, pts: [], blankWhole: true };   // drop band
-        const dx = (hash(band * 5 + step) * 2 - 1) * amp;
-        return { color: p.color, pts: p.pts.map(([x, y]) => [x + dx, y]) };
-      }).filter((p) => p.pts.length);
-    }
-    if (e === "scroll") {
-      const span = (b.w || 1) + 2;                 // marquee across field, wraps
-      let dx = -((spd * lt) % span);
-      return paths.map((p) => ({ color: p.color, pts: p.pts.map(([x, y]) => [x + dx + span / 2, y]) }));
-    }
-    if (e === "typewriter") {
-      const dur = Math.max(0.1, (entry.tEnd - entry.tStart) * 0.6);
-      const show = clamp(lt / dur, 0, 1), n = Math.max(1, Math.round(show * paths.length));
-      return paths.slice(0, n);
-    }
-    return paths;
-  }
-
   // ---- 2D / 3D projection ----
   function apply3D(paths, entry, lt) {
     if ((entry.mode3d || "2d") !== "3d") return paths;
@@ -115,21 +78,20 @@
     const spin = entry.spin ? (entry.spinSpeed != null ? entry.spinSpeed : 0.4) * lt * TAU : 0;
     const a = tilt + spin, ca = Math.cos(a), sa = Math.sin(a), focal = 3;
     const proj = (x, y, z) => { const xr = x * ca + z * sa, zr = -x * sa + z * ca, p = focal / (focal - zr); return [xr * p, y * p]; };
+    const at = (p, k, pts) => ({ color: p.color, k: (p.k == null ? 1 : p.k) * k, pts });
     const out = [];
-    const back = paths.map((p) => ({ color: scaleColor(p.color, 0.5), pts: p.pts.map(([x, y]) => proj(x, y, -depth)) }));
-    const front = paths.map((p) => ({ color: p.color, pts: p.pts.map(([x, y]) => proj(x, y, 0)) }));
-    for (const p of back) out.push(p);
+    for (const p of paths) out.push(at(p, 0.5, p.pts.map(([x, y]) => proj(x, y, -depth))));
     // extrude connectors at stroke endpoints
-    for (const p of paths) {
-      for (const [x, y] of [p.pts[0], p.pts[p.pts.length - 1]])
-        out.push({ color: scaleColor(p.color, 0.7), pts: [proj(x, y, 0), proj(x, y, -depth)] });
-    }
-    for (const p of front) out.push(p);
+    for (const p of paths)
+      for (const [x, y] of [p.pts[0], p.pts[p.pts.length - 1]]) out.push(at(p, 0.7, [proj(x, y, 0), proj(x, y, -depth)]));
+    for (const p of paths) out.push(at(p, 1, p.pts.map(([x, y]) => proj(x, y, 0))));
     return out;
   }
   function scaleColor(c, k) { return c ? [Math.round(c[0] * k), Math.round(c[1] * k), Math.round(c[2] * k)] : c; }
 
   // ---- keyframed transform ----
+  // how a key moves on to the next one
+  const EASE = { linear: (k) => k, "in": (k) => k * k, out: (k) => 1 - (1 - k) * (1 - k), inout: (k) => k * k * (3 - 2 * k), hold: () => 0 };
   function interpKeys(entry, t) {
     const base = entry.base || {};
     const d = { x: base.x || 0, y: base.y || 0, scale: base.scale != null ? base.scale : 0.6,
@@ -140,7 +102,7 @@
     if (t <= s[0].t) return mergeKey(d, s[0].v);
     if (t >= s[s.length - 1].t) return mergeKey(d, s[s.length - 1].v);
     let i = 0; while (i < s.length - 1 && s[i + 1].t < t) i++;
-    const a = s[i], b = s[i + 1], k = (t - a.t) / Math.max(1e-6, b.t - a.t);
+    const a = s[i], b = s[i + 1], k = (EASE[a.ease] || EASE.linear)((t - a.t) / Math.max(1e-6, b.t - a.t));
     const va = mergeKey(d, a.v), vb = mergeKey(d, b.v), lerp = (p, q) => p + (q - p) * k;
     return { x: lerp(va.x, vb.x), y: lerp(va.y, vb.y), scale: lerp(va.scale, vb.scale),
       rot: lerp(va.rot, vb.rot), dim: lerp(va.dim, vb.dim),
@@ -170,29 +132,97 @@
   }
 
   // ---- entry -> coloured field paths at absolute time t ----
-  function entryPaths(entry, t) {
+  // path: { color, pts, paint? }  — paint(x, y, s) gives the colour at one output point when colour effects are on
+  function entryPaths(entry, t, env) {
     if (t < entry.tStart || t >= entry.tEnd) return [];
-    const lt = t - entry.tStart;
+    const lt = t - entry.tStart, dur = Math.max(0.001, entry.tEnd - entry.tStart);
+    const bpm = (env && Number(env.bpm)) || 120, ctx = { lt, dur, t, beat: t * bpm / 60 };
     // imported ILDA animation: pick the source frame for this local time
     let src = entry.rawPaths || [];
     if (entry.frames && entry.frames.length) {
       const nf = entry.frames.length;
       let idx;
       if (entry.animFps && entry.animFps > 0) idx = Math.floor(lt * entry.animFps) % nf;     // loop at source fps
-      else { const dur = Math.max(0.001, entry.tEnd - entry.tStart); idx = Math.min(nf - 1, Math.floor(lt / dur * nf)); }
+      else idx = Math.min(nf - 1, Math.floor(lt / dur * nf));
       src = entry.frames[idx] || [];
     }
-    let paths = src.map((p) => ({ color: p.color, pts: p.pts.map(([x, y]) => [x, y]) }));
-    if (!paths.length) return [];
-    paths = applyEffect(paths, entry, lt);
-    paths = apply3D(paths, entry, lt);
-    const tr = interpKeys(entry, t), cs = Math.cos(tr.rot * Math.PI / 180), sn = Math.sin(tr.rot * Math.PI / 180);
-    const dim = tr.dim, baseCol = tr.color;
-    return paths.flatMap((p) => {
-      const color = p.color ? scaleColor(p.color, dim) : scaleColor(baseCol, dim);
+    if (!src.length) return [];
+    const tr = interpKeys(entry, t); tr.hue = 0;
+    const over = FX.runMods(entry, tr, ctx);
+    // every path gets a concrete colour before effects run, so copies and 3D faces can dim it
+    let paths = src.map((p) => ({ color: (!entry.recolor && p.color) || tr.color, pts: p.pts.map(([x, y]) => [x, y]) }));
+    const run = FX.runStack(paths, FX.fxList(entry), ctx, over);
+    paths = apply3D(run.paths, entry, lt);
+
+    const fadeIn = Number(entry.fadeIn) || 0, fadeOut = Number(entry.fadeOut) || 0;
+    let level = tr.dim;
+    if (fadeIn > 0) level *= clamp(lt / fadeIn, 0, 1);
+    if (fadeOut > 0) level *= clamp((dur - lt) / fadeOut, 0, 1);
+    const painters = run.painters.slice();
+    if (tr.hue) painters.push((rgb) => FX.shiftHue(rgb, tr.hue));
+
+    const cs = Math.cos(tr.rot * Math.PI / 180), sn = Math.sin(tr.rot * Math.PI / 180), inv = tr.scale ? 1 / tr.scale : 0;
+    return paths.flatMap((p, pi) => {
+      const k = level * (p.k == null ? 1 : p.k), base = p.color;
       const moved = p.pts.map(([x, y]) => [(x * cs - y * sn) * tr.scale + tr.x, (x * sn + y * cs) * tr.scale + tr.y]);
-      return clipPath(moved).map((pts) => ({ color, pts }));
+      // colour effects see the shape itself (not where it has been moved to), so a gradient travels with it
+      const paint = painters.length ? (x, y, s) => {
+        const dx = (x - tr.x) * inv, dy = (y - tr.y) * inv, u = { x: dx * cs + dy * sn, y: -dx * sn + dy * cs, s, pi };
+        let rgb = base; for (const f of painters) rgb = f(rgb, u);
+        return [Math.round(rgb[0] * k), Math.round(rgb[1] * k), Math.round(rgb[2] * k)]; } : null;
+      return clipPath(moved).map((pts) => paint ? { color: paint(pts[0][0], pts[0][1], 0), pts, paint } : { color: scaleColor(base, k), pts });
     });
+  }
+
+  // ---- routing: which lasers a clip plays on, and how it spreads across them ----
+  function targetsOf(entry, zones) {
+    const want = Array.isArray(entry.zones) && entry.zones.length ? entry.zones : [entry.zone || "z1"];
+    const got = zones.filter((z) => want.includes(z.id));
+    return got.length ? got : zones.slice(0, 1);
+  }
+  // time offset / visibility / mirroring of one clip on one of its zones
+  function routeOn(entry, zones, zoneId, t, bpm) {
+    const list = targetsOf(entry, zones), i = list.findIndex((z) => z.id === zoneId);
+    if (i < 0) return null;
+    const r = entry.route || {}, n = list.length, half = (n - 1) / 2, centre = Math.floor(Math.abs(i - half));
+    const rank = r.order === "rtl" ? n - 1 - i : r.order === "inout" ? centre : r.order === "outin" ? Math.floor(half) - centre : i;
+    const ranks = r.order === "inout" || r.order === "outin" ? Math.floor(half) + 1 : n;
+    const out = { off: 0, lit: true, mirror: false };
+    if (r.mirror === "alternate") out.mirror = i % 2 === 1;
+    else if (r.mirror === "half") out.mirror = i > half;
+    if (r.mode === "chase" || r.mode === "bounce") {
+      const rate = Number(r.rate) || 1, step = Math.floor((r.sync ? t * bpm / 60 : t - entry.tStart) * rate + 1e-9);
+      const period = r.mode === "bounce" && ranks > 1 ? 2 * ranks - 2 : ranks;
+      let at = ((step % period) + period) % period; if (at >= ranks) at = period - at;
+      out.lit = at === rank;
+    } else if (n > 1) out.off = rank * (Number(r.delay) || 0) * (r.sync ? 60 / bpm : 1);
+    return out;
+  }
+  // everything one zone should show at time t (before that projector's mapping)
+  function zoneContentPaths(data, zoneId, t) {
+    const zones = data.zones && data.zones.length ? data.zones : [{ id: "z1" }], bpm = Number(data.bpm) || 120, out = [];
+    for (const en of data.entries || []) {
+      if (en.enabled === false) continue;
+      const r = routeOn(en, zones, zoneId, t, bpm);
+      if (!r || !r.lit) continue;
+      let ps = entryPaths(en, t - r.off, { bpm });
+      if (r.mirror) ps = ps.map((p) => { const m = { color: p.color, pts: p.pts.map(([x, y]) => [-x, y]) };
+        if (p.paint) m.paint = (x, y, s) => p.paint(-x, y, s); return m; });
+      out.push(...ps);
+    }
+    return out;
+  }
+  // the point stream for one zone at time t. opts.mapped=false skips the projector correction,
+  // opts.test draws a test pattern instead of the show.
+  function zonePoints(data, zoneId, t, opts) {
+    opts = opts || {};
+    const zones = data.zones && data.zones.length ? data.zones : [{ id: "z1" }];
+    const zone = zones.find((z) => z.id === zoneId) || zones[0], o = MAP.norm(zone.out);
+    if (opts.test || opts.ignoreMute) o.mute = false;                    // test patterns and file export
+    else if (o.mute || (!o.solo && zones.some((z) => z.out && z.out.solo))) return [];
+    const paths = opts.test ? MAP.testPaths(opts.test) : zoneContentPaths(data, zone.id, t);
+    const pts = buildPoints(paths, Object.assign(MAP.scanOpts(o), opts.points));
+    return opts.mapped === false ? pts : MAP.apply(pts, o);
   }
 
   // angle (radians) of the turn at interior point i of a polyline (0 = straight)
@@ -218,62 +248,96 @@
     const cornerAngle = (opts.cornerAngle != null ? opts.cornerAngle : 40) * Math.PI / 180;
     const blankSpacing = opts.blankSpacing != null ? opts.blankSpacing : 0.08;   // coarser than lit
     const maxP = opts.maxPoints || 3000;
-    let ps = paths.map((p) => ({ color: p.color, pts: resample(rdp(p.pts, simp), spacing) })).filter((p) => p.pts.length > 1);
-    if (opts.order !== false) ps = orderPaths(ps);
+    const base = paths.map((p) => ({ color: p.color, paint: p.paint, pts: rdp(p.pts, simp) }));
+    let step = spacing;
     for (let pass = 0; pass < 2; pass++) {
+      let ps = base.map((p) => {
+        const pts = resample(p.pts, step);
+        if (!p.paint) return { color: p.color, pts };
+        let acc = 0; const len = [0];                          // remember how far along the stroke each point is
+        for (let j = 1; j < pts.length; j++) len.push(acc += Math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]));
+        return { color: p.color, paint: p.paint, pts: pts.map(([x, y], j) => [x, y, acc ? len[j] / acc : 0]) };
+      }).filter((p) => p.pts.length > 1);
+      if (opts.order !== false) ps = orderPaths(ps);
       const out = []; let prev = null;
-      for (const p of ps) {
-        const c = p.color || [0, 255, 100], s = p.pts[0], e = p.pts[p.pts.length - 1];
-        // blanking travel: interpolate from previous path's end to this start
-        if (prev) { const dist = Math.hypot(s[0] - prev[0], s[1] - prev[1]), steps = Math.max(1, Math.round(dist / blankSpacing));
-          for (let i = 1; i <= steps; i++) { const t = i / steps; out.push({ x: prev[0] + (s[0] - prev[0]) * t, y: prev[1] + (s[1] - prev[1]) * t, blank: true }); }
+      // a stroke that starts where the last one ended (a colour change, a split outline) is drawn
+      // straight through: no blanking and no anchors there
+      const joined = (i) => i > 0 && i < ps.length && Math.hypot(ps[i].pts[0][0] - ps[i - 1].pts[ps[i - 1].pts.length - 1][0], ps[i].pts[0][1] - ps[i - 1].pts[ps[i - 1].pts.length - 1][1]) < 0.002;
+      for (let n = 0; n < ps.length; n++) {
+        const p = ps[n];
+        const flat = p.color || [0, 255, 100], colorAt = (q) => (p.paint ? p.paint(q[0], q[1], q[2]) : flat);
+        const lit = (q, c) => ({ x: q[0], y: q[1], r: c[0], g: c[1], b: c[2] });
+        const s = p.pts[0], e = p.pts[p.pts.length - 1], cs = colorAt(s), ce = colorAt(e);
+        if (joined(n)) {                                        // still dwell if the line turns sharply here
+          const before = ps[n - 1].pts[ps[n - 1].pts.length - 2];
+          if (turnAngle([before, s, p.pts[1]], 1) > cornerAngle) for (let k = 0; k < cornerDwell; k++) out.push(lit(s, cs));
+        } else {
+          // blanking travel: interpolate from previous path's end to this start
+          if (prev) { const dist = Math.hypot(s[0] - prev[0], s[1] - prev[1]), steps = Math.max(1, Math.round(dist / blankSpacing));
+            for (let i = 1; i <= steps; i++) { const t = i / steps; out.push({ x: prev[0] + (s[0] - prev[0]) * t, y: prev[1] + (s[1] - prev[1]) * t, blank: true }); }
+          }
+          for (let i = 0; i < anchorBlank; i++) out.push({ x: s[0], y: s[1], blank: true });     // settle blanked
+          for (let i = 0; i < anchorLit; i++) out.push(lit(s, cs));                              // lit anchor
         }
-        for (let i = 0; i < anchorBlank; i++) out.push({ x: s[0], y: s[1], blank: true });     // settle blanked
-        for (let i = 0; i < anchorLit; i++) out.push({ x: s[0], y: s[1], r: c[0], g: c[1], b: c[2] });  // lit anchor
-        for (let j = 0; j < p.pts.length; j++) { const q = p.pts[j];
-          out.push({ x: q[0], y: q[1], r: c[0], g: c[1], b: c[2] });
+        for (let j = joined(n) ? 1 : 0; j < p.pts.length; j++) { const q = p.pts[j], c = colorAt(q);
+          out.push(lit(q, c));
           if (j > 0 && j < p.pts.length - 1 && turnAngle(p.pts, j) > cornerAngle)   // dwell on sharp corners
-            for (let k = 0; k < cornerDwell; k++) out.push({ x: q[0], y: q[1], r: c[0], g: c[1], b: c[2] });
+            for (let k = 0; k < cornerDwell; k++) out.push(lit(q, c));
         }
-        for (let i = 0; i < anchorLit; i++) out.push({ x: e[0], y: e[1], r: c[0], g: c[1], b: c[2] });  // lit anchor
+        if (!joined(n + 1)) for (let i = 0; i < anchorLit; i++) out.push(lit(e, ce));            // lit anchor
         prev = e;
       }
       if (out.length <= maxP || pass === 1) return out;
-      ps = ps.map((p) => ({ color: p.color, pts: resample(p.pts, spacing * out.length / maxP * 1.05) })).filter((p) => p.pts.length > 1);
+      step = spacing * out.length / maxP * 1.05;
     }
     return [];
   }
 
-  // ---- composite all entries at time t, grouped by zone -> {zoneId: points} ----
-  function compositeAt(entries, t, opts) {
-    const byZone = {};
-    for (const en of entries) {
-      if (en.enabled === false) continue;
-      const fps = entryPaths(en, t);
-      if (!fps.length) continue;
-      (byZone[en.zone || "z1"] = byZone[en.zone || "z1"] || []).push(...fps);
-    }
-    const out = {};
-    for (const z in byZone) out[z] = buildPoints(byZone[z], opts);
-    return out;
-  }
-
-  // ---- render an entry/zone across the whole timeline into ILDA frames ----
-  function renderZoneFrames(entries, zoneId, dur, fps, opts) {
+  // ---- render one zone across the whole timeline into point frames ----
+  function renderZoneFrames(data, zoneId, dur, fps, opts) {
     const n = Math.max(1, Math.round(dur * fps)), frames = [];
-    for (let i = 0; i < n; i++) {
-      const t = i / fps;
-      const zpaths = [];
-      for (const en of entries) { if (en.enabled === false || (en.zone || "z1") !== zoneId) continue;
-        zpaths.push(...entryPaths(en, t)); }
-      frames.push(buildPoints(zpaths, opts));
-    }
+    const r4 = (v) => Math.round(v * 1e4) / 1e4;                 // finer than the DAC needs, much smaller to send
+    for (let i = 0; i < n; i++) frames.push(zonePoints(data, zoneId, i / fps, opts).map((p) => (p.blank ? { x: r4(p.x), y: r4(p.y), blank: true } : { x: r4(p.x), y: r4(p.y), r: p.r, g: p.g, b: p.b })));
     return frames;
   }
+  // two zones feeding one DAC: draw one after the other, moving between them with the beam off
+  function joinFrames(a, b) {
+    if (!a.length) return b; if (!b.length) return a;
+    const p = a[a.length - 1], q = b[0], steps = Math.max(1, Math.round(Math.hypot(q.x - p.x, q.y - p.y) / 0.08)), travel = [];
+    for (let i = 1; i <= steps; i++) travel.push({ x: p.x + (q.x - p.x) * i / steps, y: p.y + (q.y - p.y) * i / steps, blank: true });
+    return a.concat(travel, b);
+  }
 
-  const API = { rdp, resample, bbox, normalizeCentered, orderPaths, applyEffect, apply3D, clipPath,
-    interpKeys, entryPaths, buildPoints, compositeAt, renderZoneFrames,
-    EFFECTS: ["none", "wave", "wiggle", "glitch", "scroll", "typewriter"] };
+  // draw a point stream on a canvas the way the projector would show it (X, Y map field -> pixels)
+  function drawPoints(ctx, pts, X, Y, width, glow) {
+    ctx.lineWidth = width || 1.6; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    let changes = 0;                                  // the glow is costly per colour change: skip it on busy pictures
+    for (let i = 1; glow && i < pts.length && changes <= 150; i++) if (pts[i].r !== pts[i - 1].r || pts[i].g !== pts[i - 1].g || pts[i].b !== pts[i - 1].b) changes++;
+    ctx.shadowBlur = glow && pts.length < 2500 && changes <= 150 ? glow : 0;
+    let col = null;
+    const flush = () => { if (col) { ctx.stroke(); col = null; } };
+    const style = (p) => { const c = "rgb(" + p.r + "," + p.g + "," + p.b + ")"; if (c !== col) { flush(); col = c; ctx.strokeStyle = ctx.fillStyle = ctx.shadowColor = c; ctx.beginPath(); return true; } return false; };
+    // work run by run (beam on .. beam off): a run that never moves is a parked beam, shown as a dot;
+    // in any other run the repeated points are only the scanner waiting at a corner
+    for (let i = 0; i < pts.length;) {
+      if (pts[i].blank) { i++; continue; }
+      let j = i + 1; while (j < pts.length && !pts[j].blank) j++;
+      let moves = false; for (let k = i + 1; k < j && !moves; k++) moves = pts[k].x !== pts[i].x || pts[k].y !== pts[i].y;
+      flush();
+      if (!moves) { const p = pts[i]; ctx.fillStyle = ctx.shadowColor = "rgb(" + p.r + "," + p.g + "," + p.b + ")";
+        ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), (width || 1.6) * 1.4, 0, TAU); ctx.fill(); }
+      else { let pen = null;
+        for (let k = i + 1; k < j; k++) { const a = pts[k - 1], b = pts[k]; if (a.x === b.x && a.y === b.y) continue;
+          if (style(b) || pen !== a) ctx.moveTo(X(a.x), Y(a.y));
+          ctx.lineTo(X(b.x), Y(b.y)); pen = b; } }
+      i = j;
+    }
+    flush(); ctx.shadowBlur = 0;
+  }
+
+  const API = { drawPoints, rdp, resample, bbox, normalizeCentered, orderPaths, apply3D, clipPath,
+    interpKeys, entryPaths, targetsOf, routeOn, zoneContentPaths, buildPoints, zonePoints, renderZoneFrames, joinFrames,
+    EASES: Object.keys(EASE) };
   if (typeof module !== "undefined" && module.exports) module.exports = API;
   if (typeof window !== "undefined") window.LaserEngine = API;
 })(this);

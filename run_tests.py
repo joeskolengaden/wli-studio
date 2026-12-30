@@ -10,6 +10,7 @@ fixture import). Exit code 0 only if everything passes.
 import http.client
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -53,6 +54,15 @@ def run_engine_tests():
         ok("showplayer (DMX+laser lock-step)") if r.returncode == 0 else bad("showplayer", (r.stderr.strip().splitlines() or [""])[-1][:120])
     except Exception as e:  # noqa: BLE001
         bad("showplayer", str(e)[:120])
+
+
+def run_web_tests():
+    print("laser engine tests (web)")
+    node = shutil.which("node")
+    if not node:                       # the app itself needs no Node; only these tests do
+        print(f"  {DIM}skipped: Node.js not installed{RST}"); return
+    r = subprocess.run([node, os.path.join("tests", "laser_test.js")], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    ok("laser effects, mapping, routing") if r.returncode == 0 else bad("laser engine", " | ".join(r.stdout.strip().splitlines()[:6])[:400])
 
 
 def free_port(start=8900):
@@ -161,6 +171,7 @@ def run_api_tests():
 if __name__ == "__main__":
     t0 = time.time()
     run_engine_tests()
+    run_web_tests()
     run_api_tests()
     dur = time.time() - t0
     print(f"\n{GREEN if not failed else RED}{passed} passed, {failed} failed{RST}  {DIM}({dur:.1f}s){RST}")

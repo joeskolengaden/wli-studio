@@ -278,21 +278,27 @@ function renderShowDmx() {
   }
   return { dmx_frames: Object.keys(outputs).length ? frames : [], dmx_out: { outputs } };
 }
-// Render the laser timeline (carried in SEQ.laser) to per-frame point-lists, one entry per DAC.
-// Every zone with an IP becomes its own Ether Dream output; zones sharing an IP are merged
-// frame-by-frame so one projector shows both. Returns a list for the multi-DAC show player.
+// Projector settings (size, warp, masks, colour, DAC address) belong to the rig, not to one song:
+// the show file keeps them and they apply to every sequence.
+function laserData() {
+  const L = SEQ.laser, rig = SHOW.laserZones || [];
+  if (!L && !rig.length) return null;
+  const zones = rig.concat(((L && L.zones) || []).filter((z) => !rig.some((r) => r.id === z.id)));
+  return Object.assign({ entries: [] }, L, { zones, bpm: SEQ.bpm });
+}
+// Render the laser timeline to per-frame point-lists, one entry per DAC. Every zone with an IP
+// becomes its own Ether Dream output; zones sharing an IP are drawn one after the other.
 function renderShowLasers() {
-  if (!window.LaserEngine || !SEQ.laser || !SEQ.laser.entries || !SEQ.laser.entries.length) return [];
-  const zones = (SEQ.laser.zones || []).filter((z) => z.ip && z.ip.trim());
-  const opts = { spacing: 0.014, blank: 4, dwell: 2, maxPoints: 3000 };
+  const E = window.LaserEngine, data = laserData();
+  if (!E || !data || !data.entries.length) return [];
   const byIp = {};
-  for (const z of zones) {
-    const ip = z.ip.trim();
-    const frames = window.LaserEngine.renderZoneFrames(SEQ.laser.entries, z.id, SEQ.dur, SEQ.fps, opts);
-    if (!byIp[ip]) byIp[ip] = frames;
-    else byIp[ip] = byIp[ip].map((f, i) => f.concat(frames[i] || []));   // same DAC → overlay zones
+  for (const z of data.zones.filter((z) => z.ip && String(z.ip).trim())) {
+    const ip = String(z.ip).trim();
+    const frames = E.renderZoneFrames(data, z.id, SEQ.dur, SEQ.fps);
+    if (!byIp[ip]) byIp[ip] = { ip, frames, pps: window.LaserMap.norm(z.out).pps };
+    else byIp[ip].frames = byIp[ip].frames.map((f, i) => E.joinFrames(f, frames[i] || []));
   }
-  return Object.keys(byIp).map((ip) => ({ ip, frames: byIp[ip], pps: 30000 }));
+  return Object.values(byIp).filter((d) => d.frames.some((f) => f.length));
 }
 // Back-compat single-DAC helper (first lit zone) — kept for any caller expecting one.
 function renderShowLaser() { return renderShowLasers()[0] || null; }
@@ -620,8 +626,9 @@ function drawPreview(t) {
   pc.setTransform(d, 0, 0, d, 0, 0); pc.clearRect(0, 0, W, H);
   byId("previewClock").textContent = fmtTC(t);
   // one square per graphics-laser zone that has something on it, to the right of the fixtures
-  const lz = SEQ.laser || {}, entries = window.LaserEngine ? (lz.entries || []).filter((e) => e.enabled !== false) : [];
-  const zones = (lz.zones || []).filter((z) => entries.some((e) => (e.zone || "z1") === z.id));
+  const E = window.LaserEngine, lz = (E && laserData()) || { zones: [], entries: [] };
+  const used = new Set(lz.entries.filter((e) => e.enabled !== false).flatMap((e) => E.targetsOf(e, lz.zones).map((z) => z.id)));
+  const zones = lz.zones.filter((z) => used.has(z.id));
   const side = zones.length ? Math.max(40, Math.min(H - 24, (W * .4) / zones.length - 8)) : 0;
   const sw = Math.max(0, W - (zones.length ? zones.length * (side + 8) + 4 : 0));
   renderStage(pc, sw, H, t, clamp(Math.min(sw / 520, H / 330), .4, 1.3));
@@ -629,12 +636,10 @@ function drawPreview(t) {
   zones.forEach((z, i) => {
     const bx = sw + 4 + i * (side + 8), by = Math.max(4, (H - side - 16) / 2), X = (x) => bx + (x + 1) / 2 * side, Y = (y) => by + (1 - y) / 2 * side;
     pc.fillStyle = "#000"; pc.fillRect(bx, by, side, side);
-    pc.save(); pc.beginPath(); pc.rect(bx, by, side, side); pc.clip(); pc.lineWidth = 1.5; pc.lineJoin = pc.lineCap = "round"; pc.shadowBlur = 6;
-    for (const e of entries) { if ((e.zone || "z1") !== z.id) continue;
-      for (const path of window.LaserEngine.entryPaths(e, t)) { const col = `rgb(${(path.color || [0, 255, 100]).join(",")})`; pc.strokeStyle = pc.shadowColor = col;
-        pc.beginPath(); path.pts.forEach(([x, y], n) => pc[n ? "lineTo" : "moveTo"](X(x), Y(y))); pc.stroke(); } }
+    pc.save(); pc.beginPath(); pc.rect(bx, by, side, side); pc.clip();
+    E.drawPoints(pc, E.zonePoints(lz, z.id, t, { mapped: false }), X, Y, 1.5, 6);      // the picture as designed
     pc.restore();
-    pc.strokeStyle = z.color || "#2a303c"; pc.lineWidth = 1; pc.strokeRect(bx + .5, by + .5, side - 1, side - 1);
+    pc.strokeStyle = Array.isArray(z.color) ? `rgb(${z.color.map(Number).join(",")})` : "#2a303c"; pc.lineWidth = 1; pc.strokeRect(bx + .5, by + .5, side - 1, side - 1);
     pc.fillStyle = "#9aa3b2"; pc.font = "10px 'IBM Plex Mono',monospace"; pc.textAlign = "center"; pc.fillText(String(z.name || "Laser").slice(0, 18), bx + side / 2, by + side + 12);
   });
 }
@@ -675,11 +680,15 @@ function chase(t) { t = clamp(t, 0, SEQ.dur); const drift = Math.abs(t - UI.t); 
    A page that is playing leads; paused pages follow its playhead. Position-only, throttled. */
 // ---- embedded laser-timeline bridge: the Sequencer's ◇ Laser panel edits SEQ.laser live ----
 function laserFrameWin() { const f = byId("laserFrame"); return f && f.contentWindow; }
-function pushLaserToFrame() { const w = laserFrameWin(); if (w) { w.postMessage({ type: "wli_load_laser", lz: SEQ.laser || null }, location.origin);
-  w.postMessage({ type: "wli_set_dur", dur: SEQ.dur, fps: SEQ.fps }, location.origin); } }
+function pushLaserToFrame() { const w = laserFrameWin(); if (w) { w.postMessage({ type: "wli_load_laser", lz: laserData() }, location.origin);
+  pushTiming(); } }
+function pushTiming() { const w = laserFrameWin(); if (w) w.postMessage({ type: "wli_set_dur", dur: SEQ.dur, fps: SEQ.fps, bpm: SEQ.bpm }, location.origin); }
 window.addEventListener("message", (ev) => { const m = ev.data; if (!m || !m.type || ev.origin !== location.origin || ev.source !== laserFrameWin()) return;
   if (m.type === "wli_laser_ready") pushLaserToFrame();            // panel booted → hand it the show's laser data
-  else if (m.type === "wli_laser_data") { SEQ.laser = m.lz; commitSoon(); }   // panel edited → unify into the show (Save + Play Show use it)
+  else if (m.type === "wli_laser_data") { SEQ.laser = m.lz;                   // panel edited → unify into the show (Save + Play Show use it)
+    if (m.lz && m.lz.zones) SHOW.laserZones = JSON.parse(JSON.stringify(m.lz.zones));
+    commitSoon(); }
+  else if (m.type === "wli_undo") undo(); else if (m.type === "wli_redo") redo();   // Ctrl/Cmd+Z pressed inside the panel
 });
 
 const XPORT = ("BroadcastChannel" in window) ? new BroadcastChannel("wli_xport") : null;
@@ -696,7 +705,7 @@ function loadAudio(file) { const AC = window.AudioContext || window.webkitAudioC
     stopSong(); if (UI.audio) UI.audio.ctx.close();
     UI.audio = { ctx, buf, wave, src: null, startCtx: 0, startOff: 0 }; setDur(Math.ceil(buf.duration)); byId("dur").value = SEQ.dur; if (UI.playing) startSong(); drawTimeline(); commit(); toast("Loaded audio · " + SEQ.dur + "s"); })
     .catch(() => { ctx.close(); toast("Could not decode audio"); }); }
-function setDur(d) { SEQ.dur = clamp(d, 2, 1800); const w = laserFrameWin(); if (w) w.postMessage({ type: "wli_set_dur", dur: SEQ.dur, fps: SEQ.fps }, location.origin); }
+function setDur(d) { SEQ.dur = clamp(d, 2, 1800); pushTiming(); }
 let lastRAF = 0;
 function advance(ts) { const dt = Math.max(0, ts - lastRAF) / 1000; lastRAF = ts;
   if (UI.playing) { const A = UI.audio; if (A && A.buf && A.src) UI.t = A.startOff + (A.ctx.currentTime - A.startCtx); else UI.t += dt;
@@ -711,7 +720,7 @@ function loop(ts) { advance(ts);
 const showList = (names, label) => `<option value="">${label}</option>` + names.map((n) => `<option>${esc(n)}</option>`).join("");
 function showData() { return { name: byId("showName").value, controllers: SHOW.controllers,
   props: SHOW.props.map((p) => ({ key: p.key, name: p.name, x: p.x, y: p.y, controllerId: p.controllerId, universe: p.universe, address: p.address, base: p.base, caps: p.caps, channels: p.channels })),
-  groups: SHOW.groups.map((g) => ({ name: g.name, id: g.id, members: g.propIds.map((i) => SHOW.props.findIndex((p) => p.id === i)).filter((i) => i >= 0) })), presets: SHOW.presets }; }
+  groups: SHOW.groups.map((g) => ({ name: g.name, id: g.id, members: g.propIds.map((i) => SHOW.props.findIndex((p) => p.id === i)).filter((i) => i >= 0) })), presets: SHOW.presets, laserZones: SHOW.laserZones || [] }; }
 async function saveNamed(url, name, data, what) {
   try { const j = await (await postJSON(url, { name, data })).json();
     if (j.ok) { toast(what + " saved: " + name); return true; } toast("Not saved: " + (j.error || "server error"), 6000); }
@@ -726,7 +735,7 @@ function loadShowData(d) {
       caps: p.caps || pr.caps || {}, channels: p.channels || pr.channels, base: Object.assign(defaultState(), p.base) }; });
   // groups point at props by position (older files stored ids that a reload replaced)
   const groups = (d.groups || []).map((g) => ({ id: g.id || uid("g"), name: g.name, propIds: (g.members || []).map((i) => props[i] && props[i].id).filter(Boolean) }));
-  SHOW = { name: d.name || "untitled", controllers: d.controllers || [], groups, presets: d.presets || [], props };
+  SHOW = { name: d.name || "untitled", controllers: d.controllers || [], groups, presets: d.presets || [], props, laserZones: d.laserZones || [] };
   if (!SHOW.controllers.length) addController();
   props.forEach((p) => { if (!ctrlById(p.controllerId)) p.controllerId = SHOW.controllers[0].id; });
   AUTO.effects = []; AUTO.groupMembers = {}; UI.selProp = null; renderShow(); }
@@ -734,7 +743,7 @@ function renderShow() { byId("showName").value = SHOW.name; renderControllers();
 async function listShows() { const j = await (await fetch("/api/shows")).json(); byId("loadShow").innerHTML = showList(j.shows, "Load show…"); }
 function seqData() { return { name: byId("seqName").value, bpm: SEQ.bpm, dur: SEQ.dur, fps: SEQ.fps, tracks: SEQ.tracks.map((t) => ({ target: t.target, layers: t.layers })), laser: SEQ.laser || null }; }
 async function saveSeq() { const name = byId("seqName").value.trim(); if (!name) return; SEQ.name = name;
-  if (await saveNamed("/api/sequence", name, seqData(), "Sequence")) { SAVED.seq = JSON.stringify(seqData()); listSeqs(); } }
+  if (await saveNamed("/api/sequence", name, Object.assign(seqData(), { laser: laserData() }), "Sequence")) { SAVED.seq = JSON.stringify(seqData()); listSeqs(); } }
 function renderSeq() { byId("seqName").value = SEQ.name; byId("bpm").value = SEQ.bpm; byId("dur").value = SEQ.dur; renderTrackInsp(); drawTimeline(); pushLaserToFrame(); }
 function loadSeqData(d) { SEQ = { name: d.name || "seq1", bpm: d.bpm || 120, dur: d.dur || 30, fps: d.fps || 30,
     tracks: (d.tracks || []).map((t) => ({ id: uid("t"), target: t.target, layers: (t.layers || []).map((l) => ({ id: uid("l"), name: l.name, on: l.on !== false, blend: l.blend || "normal", keys: l.keys || [] })) })), laser: d.laser || null };
@@ -1033,16 +1042,16 @@ async function init() {
   byId("importLayout").onchange = (e) => { const f = e.target.files[0]; if (f) importXlightsLayout(f); e.target.value = ""; };
   byId("importFseq").onchange = (e) => { const f = e.target.files[0]; if (f) importXlightsSequence(f); e.target.value = ""; };
   byId("saveShow").onclick = saveShow; byId("loadShow").onchange = async (e) => { if (!e.target.value) return; const j = await (await fetch("/api/show?name=" + encodeURIComponent(e.target.value))).json(); e.target.value = "";
-    if (j.data) { loadShowData(j.data); SAVED.show = JSON.stringify(showData()); commit(); } else toast("Could not load: " + (j.error || ""), 6000); };
+    if (j.data) { loadShowData(j.data); SAVED.show = JSON.stringify(showData()); pushLaserToFrame(); commit(); } else toast("Could not load: " + (j.error || ""), 6000); };
   byId("autoGen").onclick = async () => { await autoGeneratePresets(); renderLooks(); renderGroupFx();
     toast("Generated " + SHOW.presets.length + " presets + " + AUTO.effects.length + " group effects", 5000); };
   byId("newShow").onclick = () => { if (!confirm("Start a new, empty show?")) return; SHOW = { name: "untitled", controllers: [], props: [], groups: [], presets: [] };
-    AUTO.effects = []; AUTO.groupMembers = {}; addController(); UI.selProp = null; renderShow(); };
+    AUTO.effects = []; AUTO.groupMembers = {}; addController(); UI.selProp = null; renderShow(); pushLaserToFrame(); };
   byId("saveSeq").onclick = saveSeq; byId("newSeq").onclick = () => { SEQ = { name: byId("seqName").value || "seq1", bpm: SEQ.bpm, dur: SEQ.dur, fps: 30, tracks: [], laser: null }; UI.selTrack = UI.selLayer = null; renderSeq(); };
   byId("loadSeq").onchange = async (e) => { if (!e.target.value) return; const j = await (await fetch("/api/sequence?name=" + encodeURIComponent(e.target.value))).json(); e.target.value = "";
     if (j.data) { loadSeqData(j.data); SAVED.seq = JSON.stringify(seqData()); commit(); } else toast("Could not load: " + (j.error || ""), 6000); };
   byId("play").onclick = togglePlay; byId("key").onclick = keyLayer; byId("delkey").onclick = delKey; byId("aiBtn").onclick = aiPanel; byId("mtcBtn").onclick = toggleMTC; byId("ltcBtn").onclick = toggleLTC;
-  byId("bpm").onchange = (e) => { SEQ.bpm = clamp(+e.target.value || 120, 20, 300); e.target.value = SEQ.bpm; }; byId("dur").onchange = (e) => { setDur(+e.target.value || 30); e.target.value = SEQ.dur; };
+  byId("bpm").onchange = (e) => { SEQ.bpm = clamp(+e.target.value || 120, 20, 300); e.target.value = SEQ.bpm; pushTiming(); }; byId("dur").onchange = (e) => { setDur(+e.target.value || 30); e.target.value = SEQ.dur; };
   byId("undo").onclick = undo; byId("redo").onclick = redo;
   byId("laserToggle").onclick = () => { const p = byId("laserPanel"); p.hidden = !p.hidden;
     byId("laserToggle").classList.toggle("pri", !p.hidden); byId("paneSeq").classList.toggle("laseropen", !p.hidden);

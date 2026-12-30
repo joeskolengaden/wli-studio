@@ -74,9 +74,9 @@ A complete walkthrough: lay out a rig, program DMX, add a graphics laser, then p
 ### Part C · Add a graphics laser — *◇ Laser*
 
 10. In the transport bar, click **◇ Laser**. The full graphics-laser timeline opens **below your DMX tracks**.
-11. A **Laser 1** zone is already there. If you have an **Ether Dream** DAC, click the zone and enter its **IP** (a zone needs an IP to play on real hardware).
-12. Click **+ Text**, type your message (e.g. a greeting), and tweak **size / colour / 2D-3D** in the inspector. Or use **+ SVG / + Image / + ILDA** to import artwork.
-13. Drag the clip's **start/end** on the laser strip to time it. The preview shows the vector output with a live **point count** and **flicker Hz**.
+11. A **Laser 1** zone is already there. Open the **Mapping** tab; if you have an **Ether Dream** DAC, enter its **IP** (a zone needs an IP to play on real hardware).
+12. Back on the **Clips** tab, pick **+ Add a ready-made look**, or click **+ Text** / **+ Shape**, or import artwork with **+ SVG / + Image / + ILDA**. Add **effects** to make it move.
+13. Drag the clip's **ends** to time it, or drag its middle to move it. The preview shows the vector output with a live **point count** and **flicker Hz**.
 
 ### Part D · Save, play and output
 
@@ -155,7 +155,7 @@ The **◇ Laser** button in the transport bar opens the **complete vector/ILDA l
 
 ![The graphics laser timeline embedded in the Sequencer](docs/screenshots/05-sequencer-laser.png)
 
-- Add **laser zones** (one per projector / DAC) and **Text / SVG / Image / ILDA** entries, with the live galvo preview, point count and flicker readout.
+- Clips, effects and projector mapping work exactly as on the [Laser Timeline](#laser-timeline--vector-laser-shows) page.
 - Everything you do here is part of the **same show** — it's stored in the sequence file on **Save** and plays from **▶ Play Show** time-locked with the DMX tracks above. The playhead is shared, so scrubbing or playing the DMX timeline moves the laser preview too.
 - The standalone **◇ Laser Timeline** and **◇ Laser Art** pages are still there (top-right) for full-screen work; they read and write the same show.
 
@@ -165,11 +165,48 @@ The **◇ Laser** button in the transport bar opens the **complete vector/ILDA l
 
 Build a show for **graphics (ILDA) lasers** that draw real vector shapes, text and imported art. *(This same editor is also embedded in the Sequencer — see [◇ Laser](#-laser--the-full-graphics-laser-timeline-in-the-sequencer) — so you can keep it inline with your DMX tracks; the standalone page is for full-screen work.)*
 
-- **Zones / Outputs** — each zone is one laser projector / ILDA output, with its own Ether Dream DAC IP and colour. Add as many as you have lasers.
-- **Entries** — add **Text**, **SVG**, **Image** or raw **ILDA** frames; set each entry's zone and its start/end time on the timeline.
-- **Text** entries have a vector font, size, tracking, and **2D / 3D** mode with depth, tilt and spin.
-- Live preview shows the galvo field with the current **point count** and estimated **flicker rate** — the real metrics that decide whether a frame will look solid on a laser.
-- **Export .ild** (ILDA Format 5) or stream live to a DAC. **⇧ Into show / ⇩ From show** bridge the laser timeline into a unified show file.
+The panel has two tabs: **Clips** (what is drawn and how it moves) and **Mapping** (how each projector sends it).
+
+#### Clips
+
+- **Content:** text in six vector fonts, 17 generated shapes (lines, polygons, stars, spirals, waves, tunnels, beam fans and grids), SVG (keeps its colours), traced images, and ILDA frames.
+- **Ready-made looks:** 12 starting points such as *Beam fan sweep*, *Cone / tunnel*, *Liquid sky* and *Kaleidoscope*. Each is an ordinary clip you can change.
+- **Effects stack:** as many as you like per clip, applied from top to bottom.
+
+  | Group | Effects |
+  |---|---|
+  | Motion | rotate, flip, tumble, pulse, squash, sway, bounce, orbit, figure-8, scroll, shake |
+  | Distort | wave, wiggle, glitch, twist, explode |
+  | Copies | mirror, kaleidoscope, clone grid, echo trail |
+  | Draw | typewriter, trace, grow, dashes, dots |
+  | Colour | rainbow, hue shift, gradient, colour cycle, strobe, flash on beat, breathe, sparkle |
+
+- **Oscillators:** swing position, scale, rotation, brightness, hue or any effect setting with a sine, triangle, saw, square, stepped or random wave.
+- **Beat sync:** set the **BPM**, then tick *Sync to BPM* on an effect or oscillator so its speed counts per beat.
+- **Keyframes:** move the playhead, set position / scale / rotation / brightness / colour, press **◆ Key here**. Each key can ease in, out, both or hold.
+- **Fades**, **2D / 3D** extrusion with depth, tilt and spin.
+- **Several lasers:** tick the zones a clip plays on, then play them together, delayed one after another, chasing or bouncing, with optional mirroring.
+- **Timeline:** drag a clip to move it, drag its ends to resize it (hold **Shift** to snap to the beat), drag keyframe marks, drag the ruler to scrub.
+- **Keys:** Space plays, Ctrl/⌘+Z undoes, Ctrl/⌘+D duplicates, Delete removes.
+
+#### Mapping (per projector)
+
+Mapping corrects what one projector sends. It never changes your clips.
+
+- **Test patterns:** outline and cross, grid, registration, and colour calibration lines. **▶ Project on this laser** sends the pattern to the DAC and follows your changes, so you can align it on the wall.
+- **Size and position:** width, height, move, rotate, flip, swap X/Y.
+- **Geometry:** keystone, bow (pincushion / barrel) and shear.
+- **Warp:** drag 4 corners (with optional true perspective) or a 3×3, 5×5 or 9×9 mesh. Arrow keys nudge the selected point.
+- **Blocking areas:** boxes, ovals or four-corner shapes where the output is blanked or dimmed, or inverted to allow light only inside.
+- **Colour:** brightness, a five-step curve for each of red, green and blue, and a colour-delay offset.
+- **Scanner:** points per second, point limit, point spacing, blanking and dwell.
+- **Mute / solo** each laser, and copy one projector's mapping to another.
+
+> **Blocking areas are a software aid, not a safety system.** Never rely on them to protect people. Use physical masking and the projector's own safety hardware, and follow your local laser regulations.
+
+Mapping is saved with the **show** file, so it applies to every sequence you play on that rig (each sequence also keeps a copy). The show's settings take precedence over mapping stored in a sequence by the standalone page.
+
+**Export .ild** writes ILDA Format 5 (tick **mapped** to include the projector correction), and **▶ DAC** streams live. **⇧ Into show / ⇩ From show** move the laser timeline into and out of a sequence file.
 
 ### Laser Art — drawing → laser
 
@@ -312,6 +349,8 @@ make test
 | `engine/importers.py`, `engine/xlights.py` | xLights `.xmodel` / `.qxf` / layout import |
 | `profiles.json` | Fixture library + preset definitions (edit to add fixtures) |
 | `web/` | UI — `index.html` + `app.js` (layout/sequencer), `lasertl.*`, `laser.*` |
+| `web/laserfx.js`, `web/lasermap.js`, `web/laserengine.js` | Laser effects and shapes, projector mapping, and point generation |
+| `tests/`, `run_tests.py` | `python3 run_tests.py` runs everything (the laser engine tests also need Node.js) |
 
 ## Requirements
 
