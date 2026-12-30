@@ -70,13 +70,24 @@ h3:first-child{margin-top:2px}
 .chip.on{color:var(--accent);border-color:var(--accent)}
 /* sequencer */
 .tbar{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap;background:var(--panel)}
+#play{min-width:78px}.viewbtns{display:inline-flex;gap:8px}
 .tbar .t{font-family:var(--mono);font-size:14px;color:var(--accent);min-width:120px}
 .presetbar{display:flex;gap:14px;padding:7px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap;align-items:flex-start;background:var(--panel)}
 .presetbar .grp{display:flex;flex-direction:column;gap:3px}
 .presetbar .lbl{font-size:10px;color:var(--soft);font-family:var(--mono)}
 .presetbar .swatches{grid-template-columns:repeat(9,18px)}
 .presetbar .sw{width:18px;height:18px}
-#timeline{flex:1;width:100%;display:block;background:#0c0e13}
+#timeline{flex:1;min-height:120px;width:100%;display:block;background:#0c0e13}
+/* sequence preview: docked above the timeline, or floating as a small window */
+.preview{flex:none;display:flex;flex-direction:column;background:#0b0d12;border-bottom:1px solid var(--line)}
+.preview[hidden],#previewGrip[hidden]{display:none}
+.pvbar{display:flex;align-items:center;gap:8px;padding:3px 8px;font-size:11px;color:var(--soft);background:var(--panel);user-select:none}
+.pvbar .sp{flex:1}.pvbar button{padding:1px 7px;font-size:11px}
+#previewCanvas{flex:1;min-height:0;width:100%;display:block}
+#previewGrip{flex:none;height:7px;cursor:ns-resize;background:var(--panel);border-bottom:1px solid var(--line);touch-action:none}
+#previewGrip:hover{background:var(--accent)}
+.preview.float{position:fixed;z-index:20;border:1px solid var(--accent2);border-radius:9px;overflow:hidden;resize:both;min-width:220px;min-height:130px;box-shadow:0 12px 34px rgba(0,0,0,.65)}
+.preview.float .pvbar{cursor:move;touch-action:none}
 #laserPanel{flex:none}
 #paneSeq.laseropen .center{overflow-y:auto}
 #paneSeq.laseropen #timeline{flex:none;height:220px}
@@ -180,7 +191,8 @@ h3:first-child{margin-top:2px}
           <button id="mtcBtn" class="sm" title="Follow external MIDI timecode">⧗ MTC</button>
           <button id="ltcBtn" class="sm" title="Follow SMPTE LTC audio timecode">⧗ LTC</button>
           <span class="sep"></span>
-          <button id="laserToggle" class="sm" title="Add & edit the graphics (ILDA) laser timeline in this show — plays time-locked with the DMX tracks">◇ Laser</button>
+          <span class="viewbtns"><button id="previewBtn" class="sm" title="Show or hide the sequence preview (P)">▣ Preview</button>
+          <button id="laserToggle" class="sm" title="Add & edit the graphics (ILDA) laser timeline in this show — plays time-locked with the DMX tracks">◇ Laser</button></span>
           <span class="kbd" id="selinfo">no track</span>
         </div>
         <div class="presetbar">
@@ -193,6 +205,12 @@ h3:first-child{margin-top:2px}
           <div class="grp" id="groupFxWrap" style="flex:1;min-width:200px"><span class="lbl">Group FX <small style="color:var(--soft)">(writes keyframes)</small></span>
             <div class="prow" id="groupfx" style="grid-template-columns:repeat(auto-fill,minmax(96px,1fr));max-width:460px;max-height:64px;overflow-y:auto"></div></div>
         </div>
+        <div id="preview" class="preview">
+          <div class="pvbar" id="previewBar"><b>PREVIEW</b><span class="mono" id="previewClock"></span><span class="sp"></span>
+            <button id="previewFloat" class="sm"></button><button id="previewClose" class="sm" title="Hide preview">✕</button></div>
+          <canvas id="previewCanvas"></canvas>
+        </div>
+        <div id="previewGrip" title="Drag to resize the preview"></div>
         <canvas id="timeline"></canvas>
         <div id="laserPanel" hidden style="margin-top:8px;border:1px solid var(--line);border-radius:8px;overflow:hidden">
           <div style="display:flex;align-items:center;gap:8px;padding:5px 10px;background:var(--panel);border-bottom:1px solid var(--line);font-size:12px;color:var(--soft)">

@@ -349,28 +349,46 @@ const stage = byId("stage"), sx = stage.getContext("2d"); let drag = null;
 function sizeCanvas(cv) { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; cv.width = r.width * d; cv.height = r.height * d; return [r.width, r.height, d]; }
 function drawStage(t) {
   const [W, H, d] = sizeCanvas(stage); sx.setTransform(d, 0, 0, d, 0, 0); sx.clearRect(0, 0, W, H);
-  SHOW.props.forEach((p, idx) => { const x = p.x * W, y = p.y * H, ev = propEval(p, t, idx), [r, g, b] = ev.col, lit = `rgb(${r},${g},${b})`;
-    if (p.caps.beam) { const ang = (ev.pan - .5) * Math.PI * 1.1 - Math.PI / 2, len = 55 + (1 - ev.tilt) * 70, ex = x + Math.cos(ang) * len, ey = y + Math.sin(ang) * len * .5 + (ev.tilt - .5) * 36;
-      const gr = sx.createLinearGradient(x, y, ex, ey); gr.addColorStop(0, `rgba(${r},${g},${b},.9)`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
-      sx.strokeStyle = gr; sx.lineWidth = 15; sx.lineCap = "round"; sx.beginPath(); sx.moveTo(x, y); sx.lineTo(ex, ey); sx.stroke();
-      sx.fillStyle = "#222836"; sx.strokeStyle = "#3a4152"; sx.lineWidth = 2; rr(x - 12, y - 9, 24, 18, 5); sx.fill(); sx.stroke();
-      sx.fillStyle = lit; sx.beginPath(); sx.arc(x, y, 5, 0, 7); sx.fill(); }
-    else if (p.caps.laser) { drawLaser(x, y, ev, t); }
-    else { const gl = sx.createRadialGradient(x, y, 2, x, y, 32); gl.addColorStop(0, `rgba(${r},${g},${b},.95)`); gl.addColorStop(1, `rgba(${r},${g},${b},0)`);
-      sx.fillStyle = gl; sx.beginPath(); sx.arc(x, y, 32, 0, 7); sx.fill(); sx.fillStyle = "#1b2130"; sx.strokeStyle = "#3a4152"; sx.lineWidth = 2;
-      sx.beginPath(); sx.arc(x, y, 11, 0, 7); sx.fill(); sx.stroke(); sx.fillStyle = lit; sx.beginPath(); sx.arc(x, y, 6, 0, 7); sx.fill(); }
-    if (p.id === UI.selProp) { sx.strokeStyle = "#f0a84a"; sx.lineWidth = 2; sx.setLineDash([4, 3]); sx.strokeRect(x - 25, y - 25, 50, 50); sx.setLineDash([]); }
-    sx.fillStyle = "#9aa3b2"; sx.font = "10px 'IBM Plex Mono',monospace"; sx.textAlign = "center"; sx.fillText(p.name, x, y + 32); });
+  renderStage(sx, W, H, t, 1);
 }
-function drawLaser(x, y, ev, t) { const hue = ev.s.laser.color / 255 * 360, col = `hsl(${hue},100%,60%)`, z = 16 + ev.s.laser.zoom * 30, pat = ev.s.laser.pattern;
-  sx.save(); sx.translate(x, y); sx.rotate(t * ev.s.laser.rot * 2 + t * .3); sx.strokeStyle = col; sx.fillStyle = col; sx.lineWidth = 1.3; sx.shadowColor = col; sx.shadowBlur = 7;
-  if (pat < 32) { for (let i = 1; i <= 6; i++) { sx.beginPath(); sx.arc(0, 0, z * i / 6, 0, 7); sx.stroke(); } }
-  else if (pat < 80) { for (let i = -5; i <= 5; i++) { sx.beginPath(); sx.moveTo(0, 0); sx.lineTo(Math.cos(i * .28) * z, Math.sin(i * .28) * z); sx.stroke(); } }
-  else if (pat < 128) { sx.strokeRect(-z, -z, z * 2, z * 2); }
-  else if (pat < 176) { sx.beginPath(); for (let a = 0; a < 12.6; a += .1) { const rr2 = z * a / 12.6; sx[a ? "lineTo" : "moveTo"](Math.cos(a * 3) * rr2, Math.sin(a * 3) * rr2); } sx.stroke(); }
-  else { for (let i = 0; i < 20; i++) { const a = i / 20 * 7; sx.beginPath(); sx.arc(Math.cos(a) * z, Math.sin(a) * z, 1.5, 0, 7); sx.fill(); } }
-  sx.restore(); sx.shadowBlur = 0; sx.fillStyle = "#1b2130"; sx.strokeStyle = "#3a4152"; sx.lineWidth = 2; rr(x - 10, y - 7, 20, 14, 4); sx.fill(); sx.stroke(); }
-function rr(x, y, w, h, r) { sx.beginPath(); sx.moveTo(x + r, y); sx.arcTo(x + w, y, x + w, y + h, r); sx.arcTo(x + w, y + h, x, y + h, r); sx.arcTo(x, y + h, x, y, r); sx.arcTo(x, y, x + w, y, r); sx.closePath(); }
+// Draws the fixtures as they would look at time t. Used by the Patch stage and, scaled, by the sequence preview.
+function renderStage(c, W, H, t, scale) {
+  const vw = W / scale, vh = H / scale;
+  c.save(); c.scale(scale, scale);
+  SHOW.props.forEach((p, idx) => { const x = p.x * vw, y = p.y * vh, ev = propEval(p, t, idx);
+    // what the channels do on the real fixture: a closed shutter is dark, a strobe channel flashes it
+    const has = (role) => p.channels.some((ch) => ch.role === role);
+    const dark = (has("shutter") && !ev.s.shutter) || (UI.playing && ev.s.strobe > 0 && has("strobe") && (t * (2 + ev.s.strobe * 8)) % 1 >= .5);
+    const [r, g, b] = dark ? [0, 0, 0] : ev.col, lit = `rgb(${r},${g},${b})`;
+    if (p.caps.beam) { const ang = (ev.pan - .5) * Math.PI * 1.1 - Math.PI / 2, len = 55 + (1 - ev.tilt) * 70, ex = x + Math.cos(ang) * len, ey = y + Math.sin(ang) * len * .5 + (ev.tilt - .5) * 36;
+      const gr = c.createLinearGradient(x, y, ex, ey); gr.addColorStop(0, `rgba(${r},${g},${b},.9)`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+      c.strokeStyle = gr; c.lineWidth = 15; c.lineCap = "round"; c.beginPath(); c.moveTo(x, y); c.lineTo(ex, ey); c.stroke();
+      c.fillStyle = "#222836"; c.strokeStyle = "#3a4152"; c.lineWidth = 2; rr(c, x - 12, y - 9, 24, 18, 5); c.fill(); c.stroke();
+      c.fillStyle = lit; c.beginPath(); c.arc(x, y, 5, 0, 7); c.fill(); }
+    else if (p.caps.laser) { drawLaser(c, x, y, ev, t); }
+    else { const gl = c.createRadialGradient(x, y, 2, x, y, 32); gl.addColorStop(0, `rgba(${r},${g},${b},.95)`); gl.addColorStop(1, `rgba(${r},${g},${b},0)`);
+      c.fillStyle = gl; c.beginPath(); c.arc(x, y, 32, 0, 7); c.fill(); c.fillStyle = "#1b2130"; c.strokeStyle = "#3a4152"; c.lineWidth = 2;
+      c.beginPath(); c.arc(x, y, 11, 0, 7); c.fill(); c.stroke(); c.fillStyle = lit; c.beginPath(); c.arc(x, y, 6, 0, 7); c.fill(); }
+    if (p.id === UI.selProp && c === sx) { c.strokeStyle = "#f0a84a"; c.lineWidth = 2; c.setLineDash([4, 3]); c.strokeRect(x - 25, y - 25, 50, 50); c.setLineDash([]); }
+    if (scale >= .45) { c.fillStyle = "#9aa3b2"; c.font = `${10 / Math.min(1, scale)}px 'IBM Plex Mono',monospace`; c.textAlign = "center"; c.fillText(c === sx ? p.name : fitLabel(c, p, vw, vh), x, y + 22 + 10 / Math.min(1, scale)); } });
+  c.restore();
+}
+// shorten a preview name so it cannot run into its neighbour's
+function fitLabel(c, p, vw, vh) {
+  const room = SHOW.props.reduce((n, o) => (o !== p && Math.abs(o.y - p.y) * vh < 16 ? Math.min(n, Math.abs(o.x - p.x) * vw) : n), Infinity) - 6;
+  if (c.measureText(p.name).width <= room) return p.name;
+  let k = p.name.length; while (k > 2 && c.measureText(p.name.slice(0, k) + "…").width > room) k--;
+  return k > 2 ? p.name.slice(0, k).trimEnd() + "…" : "";
+}
+function drawLaser(c, x, y, ev, t) { const hue = ev.s.laser.color / 255 * 360, col = `hsl(${hue},100%,60%)`, z = 16 + ev.s.laser.zoom * 30, pat = ev.s.laser.pattern;
+  c.save(); c.translate(x, y); c.rotate(t * ev.s.laser.rot * 2 + t * .3); c.strokeStyle = col; c.fillStyle = col; c.lineWidth = 1.3; c.shadowColor = col; c.shadowBlur = 7;
+  if (pat < 32) { for (let i = 1; i <= 6; i++) { c.beginPath(); c.arc(0, 0, z * i / 6, 0, 7); c.stroke(); } }
+  else if (pat < 80) { for (let i = -5; i <= 5; i++) { c.beginPath(); c.moveTo(0, 0); c.lineTo(Math.cos(i * .28) * z, Math.sin(i * .28) * z); c.stroke(); } }
+  else if (pat < 128) { c.strokeRect(-z, -z, z * 2, z * 2); }
+  else if (pat < 176) { c.beginPath(); for (let a = 0; a < 12.6; a += .1) { const rr2 = z * a / 12.6; sx[a ? "lineTo" : "moveTo"](Math.cos(a * 3) * rr2, Math.sin(a * 3) * rr2); } c.stroke(); }
+  else { for (let i = 0; i < 20; i++) { const a = i / 20 * 7; c.beginPath(); c.arc(Math.cos(a) * z, Math.sin(a) * z, 1.5, 0, 7); c.fill(); } }
+  c.restore(); c.shadowBlur = 0; c.fillStyle = "#1b2130"; c.strokeStyle = "#3a4152"; c.lineWidth = 2; rr(c, x - 10, y - 7, 20, 14, 4); c.fill(); c.stroke(); }
+function rr(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath(); }
 stage.addEventListener("pointerdown", (e) => { const r = stage.getBoundingClientRect(), mx = (e.clientX - r.left) / r.width, my = (e.clientY - r.top) / r.height;
   let hit = null, best = .06; for (const p of SHOW.props) { const dd = Math.hypot(p.x - mx, p.y - my); if (dd < best) { best = dd; hit = p; } }
   if (hit) { selectProp(hit.id); drag = { p: hit, dx: hit.x - mx, dy: hit.y - my }; stage.setPointerCapture(e.pointerId); } });
@@ -578,6 +596,67 @@ tl.addEventListener("pointerdown", (e) => { const r = tl.getBoundingClientRect()
 tl.addEventListener("dblclick", (e) => { const r = tl.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, g = tlGeo(), tr = SEQ.tracks[rowAt(y, g)];
   if (!tr || x < AX) return; pickTrack(tr); seek(x2t(x, g.W)); keyLayer(); });
 
+/* ---------------- sequence preview (docked panel or floating mini window) ---------------- */
+const PV = { on: true, float: false, h: 230, x: null, y: null, w: 460, fh: 270 };
+try { Object.assign(PV, JSON.parse(localStorage.getItem("wli_preview") || "{}")); } catch (e) {}
+const pvBox = byId("preview"), pv = byId("previewCanvas"), pc = pv.getContext("2d");
+const savePreview = () => { try { localStorage.setItem("wli_preview", JSON.stringify(PV)); } catch (e) {} };
+function layoutPreview() {
+  pvBox.hidden = !PV.on; byId("previewGrip").hidden = !PV.on || PV.float; pvBox.classList.toggle("float", PV.float);
+  byId("previewBtn").classList.toggle("pri", PV.on);
+  byId("previewFloat").textContent = PV.float ? "⇱ Dock" : "⧉ Float";
+  byId("previewFloat").title = PV.float ? "Put the preview back above the timeline" : "Turn the preview into a small window you can move and resize";
+  const st = pvBox.style;
+  if (!PV.float) { st.left = st.top = st.width = ""; st.height = clamp(PV.h, 130, Math.max(130, innerHeight - 300)) + "px"; return; }
+  const w = clamp(PV.w, 220, innerWidth), h = clamp(PV.fh, 130, innerHeight);
+  if (PV.x == null) { PV.x = innerWidth - w - 266; PV.y = innerHeight - h - 16; }     // bottom right, clear of the Track panel
+  st.width = w + "px"; st.height = h + "px";
+  st.left = clamp(PV.x, 0, Math.max(0, innerWidth - w)) + "px"; st.top = clamp(PV.y, 0, Math.max(0, innerHeight - h)) + "px";
+}
+function togglePreview(on) { PV.on = on == null ? !PV.on : on; layoutPreview(); savePreview(); drawTimeline(); }
+function drawPreview(t) {
+  if (!PV.on) return;
+  const [W, H, d] = sizeCanvas(pv); if (!W || !H) return;
+  pc.setTransform(d, 0, 0, d, 0, 0); pc.clearRect(0, 0, W, H);
+  byId("previewClock").textContent = fmtTC(t);
+  // one square per graphics-laser zone that has something on it, to the right of the fixtures
+  const lz = SEQ.laser || {}, entries = window.LaserEngine ? (lz.entries || []).filter((e) => e.enabled !== false) : [];
+  const zones = (lz.zones || []).filter((z) => entries.some((e) => (e.zone || "z1") === z.id));
+  const side = zones.length ? Math.max(40, Math.min(H - 24, (W * .4) / zones.length - 8)) : 0;
+  const sw = Math.max(0, W - (zones.length ? zones.length * (side + 8) + 4 : 0));
+  renderStage(pc, sw, H, t, clamp(Math.min(sw / 520, H / 330), .4, 1.3));
+  if (!SHOW.props.length) { pc.fillStyle = "#6b7280"; pc.font = "11px 'IBM Plex Mono',monospace"; pc.textAlign = "center"; pc.fillText("No fixtures yet: add them in Patch & Layout", sw / 2, H / 2); }
+  zones.forEach((z, i) => {
+    const bx = sw + 4 + i * (side + 8), by = Math.max(4, (H - side - 16) / 2), X = (x) => bx + (x + 1) / 2 * side, Y = (y) => by + (1 - y) / 2 * side;
+    pc.fillStyle = "#000"; pc.fillRect(bx, by, side, side);
+    pc.save(); pc.beginPath(); pc.rect(bx, by, side, side); pc.clip(); pc.lineWidth = 1.5; pc.lineJoin = pc.lineCap = "round"; pc.shadowBlur = 6;
+    for (const e of entries) { if ((e.zone || "z1") !== z.id) continue;
+      for (const path of window.LaserEngine.entryPaths(e, t)) { const col = `rgb(${(path.color || [0, 255, 100]).join(",")})`; pc.strokeStyle = pc.shadowColor = col;
+        pc.beginPath(); path.pts.forEach(([x, y], n) => pc[n ? "lineTo" : "moveTo"](X(x), Y(y))); pc.stroke(); } }
+    pc.restore();
+    pc.strokeStyle = z.color || "#2a303c"; pc.lineWidth = 1; pc.strokeRect(bx + .5, by + .5, side - 1, side - 1);
+    pc.fillStyle = "#9aa3b2"; pc.font = "10px 'IBM Plex Mono',monospace"; pc.textAlign = "center"; pc.fillText(String(z.name || "Laser").slice(0, 18), bx + side / 2, by + side + 12);
+  });
+}
+function initPreview() {
+  byId("previewBtn").onclick = () => togglePreview(); byId("previewClose").onclick = () => togglePreview(false);
+  byId("previewFloat").onclick = () => { PV.float = !PV.float; layoutPreview(); savePreview(); drawTimeline(); };
+  const dragging = (el, start) => el.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button")) return;
+    const move = start(e); if (!move) return; e.preventDefault(); el.setPointerCapture(e.pointerId);
+    const end = () => { el.removeEventListener("pointermove", move); savePreview(); };
+    el.addEventListener("pointermove", move); el.addEventListener("lostpointercapture", end, { once: true });
+  });
+  dragging(byId("previewGrip"), (e) => { const y0 = e.clientY, h0 = pvBox.offsetHeight;
+    return (m) => { PV.h = clamp(h0 + m.clientY - y0, 130, Math.max(130, innerHeight - 300)); layoutPreview(); }; });
+  dragging(byId("previewBar"), (e) => { if (!PV.float) return null; const r = pvBox.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+    return (m) => { PV.x = clamp(m.clientX - dx, 0, innerWidth - r.width); PV.y = clamp(m.clientY - dy, 0, innerHeight - r.height); layoutPreview(); }; });
+  new ResizeObserver(() => { if (!PV.float || !pvBox.offsetWidth) return;          // remember a size set with the corner handle
+    if (pvBox.offsetWidth !== PV.w || pvBox.offsetHeight !== PV.fh) { PV.w = pvBox.offsetWidth; PV.fh = pvBox.offsetHeight; savePreview(); } }).observe(pvBox);
+  addEventListener("resize", layoutPreview);
+  layoutPreview();
+}
+
 /* ---------------- transport + timecode + audio ---------------- */
 function fmtTC(t) { const f = SEQ.fps || 30, tot = Math.max(0, t); const hh = Math.floor(tot / 3600), mm = Math.floor(tot % 3600 / 60), ss = Math.floor(tot % 60), ff = Math.floor((tot - Math.floor(tot)) * f);
   return [hh, mm, ss, ff].map((n) => String(n).padStart(2, "0")).join(":"); }
@@ -624,7 +703,7 @@ function advance(ts) { const dt = Math.max(0, ts - lastRAF) / 1000; lastRAF = ts
     if (UI.t >= SEQ.dur) { UI.t = UI.showLive ? SEQ.dur : 0; if (!UI.showLive) startSong(); }
     updateClock(); if (UI.live && ts - UI.lastSend > 30) sendLive(UI.t); } }
 function loop(ts) { advance(ts);
-  if (UI.tab === "patch") drawStage(UI.t); else drawTimeline();
+  if (UI.tab === "patch") drawStage(UI.t); else { drawTimeline(); drawPreview(UI.t); }
   if (XPORT && (UI.playing || UI.t !== _xportPrevT)) { _xportPrevT = UI.t; xbroadcast(); }   // publish playhead to other pages
   requestAnimationFrame(loop); }
 
@@ -945,6 +1024,7 @@ async function init() {
     toast("Importing…"); const j = await (await fetch("/api/import/xlights-bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dir }) })).json();
     if (j.ok) { await refreshProfiles(); toast("Imported " + j.imported + " fixtures into the library"); } else toast("Import failed: " + (j.error || "")); };
   byId("tabbtnPatch").onclick = () => setTab("patch"); byId("tabbtnSeq").onclick = () => setTab("seq");
+  initPreview();
   byId("addCtrl").onclick = addController; byId("newGroup").onclick = newGroup;
   byId("live").onclick = () => setLive(!UI.live); byId("blackout").onclick = () => setLive(false);
   byId("showplay").onclick = playShow;
@@ -974,7 +1054,7 @@ async function init() {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") { e.preventDefault(); return redo(); }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); return UI.tab === "seq" ? saveSeq() : saveShow(); }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.code === "Space") { e.preventDefault(); togglePlay(); } if (e.key === "k") keyLayer(); });
+    if (e.code === "Space") { e.preventDefault(); togglePlay(); } if (e.key === "k") keyLayer(); if (e.key === "p" && UI.tab === "seq") togglePreview(); });
   // sACN receivers drop a source that goes quiet for 2.5 s, so keep a still look alive
   setInterval(() => { if (UI.live && performance.now() - UI.lastSend > 500) sendLive(UI.t); }, 500);
   // seed a working demo show

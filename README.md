@@ -69,7 +69,7 @@ A complete walkthrough: lay out a rig, program DMX, add a graphics laser, then p
 6. **Add a track.** Under **Add track** (left), click a group (e.g. *All Pars*) or a single prop (e.g. *RGBW Par 1*). It appears as a row on the timeline.
 7. **Key a look.** With the track selected, click a spot on the **time ruler** to move the playhead, click a **Colour** swatch (or a **Position / Motion / Laser** preset), then press **◆ Key**. Move the playhead forward, pick a different look, press **◆ Key** again — the timeline **tweens between keys**. Repeat to build the show.
 8. **Or use one-click effects.** With a **group** track, click a **Group FX** button — *Chase, Wave, Build, Rainbow* (heads also get *Fan Out / Symmetry*) — to write keyframes across the whole group at once. Or press **✨ Auto-Seq** to generate tracks from a text prompt + the loaded song.
-9. **Preview.** Press **Space** (or **▶ Play**) to watch the playhead run; the fixtures animate in the preview.
+9. **Preview.** Press **Space** (or **▶ Play**) and watch the **Preview** panel above the timeline: your fixtures light and move as the playhead runs.
 
 ### Part C · Add a graphics laser — *◇ Laser*
 
@@ -116,8 +116,11 @@ Each fixture or group becomes a **track**. Each track holds **layers** (which bl
 |---|---|
 | `Space` | play / stop |
 | `K` | key the selected layer at the playhead |
+| `P` | show / hide the sequence preview |
 | `⌘Z` / `Ctrl+Z` · `⇧⌘Z` / `Ctrl+Y` | undo · redo |
 | `⌘S` / `Ctrl+S` | save the sequence (or the show, on Patch & Layout) |
+
+**Preview panel:** the strip above the timeline shows the sequence at the playhead, without any hardware: fixtures where you placed them in *Patch & Layout*, and one square for each graphics-laser zone in use. Drag its lower edge to resize it, or press **⧉ Float** for a small window you can move and resize (handy while the ◇ Laser panel is open). **▣ Preview** (or `P`) hides and shows it. It shows what has been keyed, so a new colour appears once you press **◆ Key**.
 
 **Layer blend modes:** *top* and *add* set the whole look of the fixture; *colour*, *move* and *fx* (dimmer + strobe) change only that one thing over the layers below — so a Chase can run on top of a colour.
 
