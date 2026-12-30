@@ -193,6 +193,8 @@ The panel has two tabs: **Clips** (what is drawn and how it moves) and **Mapping
 
 Mapping corrects what one projector sends. It never changes your clips.
 
+![The Mapping tab: a warped test grid with a blocking area](docs/screenshots/06-laser-mapping.png)
+
 - **Test patterns:** outline and cross, grid, registration, and colour calibration lines. **▶ Project on this laser** sends the pattern to the DAC and follows your changes, so you can align it on the wall.
 - **Size and position:** width, height, move, rotate, flip, swap X/Y.
 - **Geometry:** keystone, bow (pincushion / barrel) and shear.
