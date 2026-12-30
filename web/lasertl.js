@@ -763,7 +763,7 @@ async function exportIld() {
   const frames = E.renderZoneFrames(LZ, z.id, LZ.dur, LZ.fps, { mapped: $("expMapped").checked, ignoreMute: true });
   const name = fileSafe($("name").value || "lasershow") + "_" + fileSafe(z.name).replace(/\s+/g, "");
   const pts = frames.map((f) => f.map((p) => ({ x: p.x, y: p.y, r: p.r | 0, g: p.g | 0, b: p.b | 0, blank: !!p.blank })));
-  const j = await post("/api/export/ild-anim", { name, frames: pts });
+  const j = await post("/api/export/ild-anim", { name, frames: pts, fps: LZ.fps });
   toast(j.ok ? `Exported ${j.frames} frames (${j.points} pts) → ${j.path}` : "Export failed: " + (j.error || ""), 6000);
 }
 async function streamDac() {

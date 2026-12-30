@@ -283,7 +283,10 @@ class H(BaseHTTPRequestHandler):
         name = name if SAFE.match(str(name)) else "lasertl"
         frames = b.get("frames", [])
         path = os.path.join(PROJECTS, name + ".ild")
-        info = write_ild_anim(path, frames, name=name[:8].upper())
+        fps = int(b.get("fps") or 0)
+        # the .ild format has no timing: note the frame rate in the company field for players (LaserDAC on FPP)
+        extra = {"company": "WLI@%d" % fps} if 0 < fps < 1000 else {}
+        info = write_ild_anim(path, frames, name=name[:8].upper(), **extra)
         return self._send(200, {"ok": True, **info})
 
     def _import_ild(self, b):
