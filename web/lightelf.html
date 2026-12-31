@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<title>Bluetooth Laser · WLI Studio</title>
+<style>
+:root{--bg:#0e1015;--panel:#161922;--panel2:#1c212c;--line:#2a303c;--ink:#e7eaf0;--soft:#9aa3b2;--accent:#f0a84a;--accent2:#4fd0e0;--good:#5dd08a;--bad:#ff6b6e;
+  --disp:"Archivo","Segoe UI",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,monospace;--body:"IBM Plex Sans","Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--body);font-size:14px}
+button,select,input{font-family:inherit;font-size:13px;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:6px 10px}
+button{cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}
+button.pri{background:var(--accent);color:#161922;border-color:var(--accent);font-weight:600}
+button.danger{background:var(--bad);color:#fff;border-color:var(--bad);font-weight:600}
+button.on{background:var(--accent);color:#161922;border-color:var(--accent);font-weight:600}
+a.btn{display:inline-block;text-decoration:none;color:var(--soft);border:1px solid var(--line);border-radius:7px;padding:6px 10px}a.btn:hover{border-color:var(--accent);color:var(--accent)}
+.top{display:flex;align-items:center;gap:8px;padding:9px 14px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap;position:sticky;top:0;z-index:5}
+.logo{font-family:var(--disp);font-weight:800;font-size:16px}.logo b{color:var(--accent)}
+.sp{flex:1}
+#status{font-family:var(--mono);font-size:12px;color:var(--soft)}#status.good{color:var(--good)}
+.bar{height:3px;background:var(--line)}.bar i{display:block;height:100%;width:0;background:var(--accent2)}
+.note{padding:8px 14px;font-size:12px;color:var(--soft);border-bottom:1px solid var(--line)}
+.note b{color:var(--accent)}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;padding:12px 14px 0}
+main{max-width:1100px;padding:12px 14px 60px}
+.cols{display:grid;grid-template-columns:minmax(280px,520px) minmax(260px,1fr);gap:18px;align-items:start}
+@media(max-width:760px){.cols{grid-template-columns:1fr}}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}
+.row label{color:var(--soft);font-size:12px;display:flex;align-items:center;gap:6px}
+.row>.name{width:120px;color:var(--soft);font-size:12px}
+.row input[type=range]{flex:1;min-width:110px;max-width:240px;padding:0}
+.row input[type=number]{width:74px}
+.row .val{width:30px;font-family:var(--mono);font-size:11px;color:var(--soft);text-align:right}
+h3{font-family:var(--disp);font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--soft);margin:18px 0 6px}
+.hint{color:var(--soft);font-size:12px;line-height:1.5;margin:6px 0}
+.grid{display:grid;grid-template-columns:repeat(8,1fr);gap:5px;max-width:520px}
+.grid button{aspect-ratio:1;padding:0;font-family:var(--mono);font-size:12px}
+canvas{width:100%;max-width:520px;aspect-ratio:1;background:#000;border:1px solid var(--line);border-radius:8px;touch-action:none;display:block}
+.sw{width:28px;height:28px;border-radius:6px;border:2px solid transparent;padding:0}.sw.on{border-color:#fff;outline:2px solid var(--accent)}
+details{border-top:1px solid var(--line);padding-top:6px;margin-top:10px}
+summary{cursor:pointer;font-family:var(--disp);font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--soft)}
+.fx{display:grid;grid-template-columns:120px 150px 1fr 30px;gap:8px;align-items:center;margin:6px 0;font-size:12px;color:var(--soft)}
+.fx input{padding:0;width:100%}.fx select{width:100%}
+.item{display:flex;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel2);cursor:pointer;font-size:12px;margin:4px 0}
+.item.sel{border-color:var(--accent)}.item.playing{background:#2b2a1c}
+label.file{display:inline-block;cursor:pointer;color:var(--ink);font-size:13px;border:1px solid var(--line);border-radius:7px;padding:6px 10px;background:var(--panel2)}label.file:hover{border-color:var(--accent)}
+.row label.file{color:var(--ink);font-size:13px}
+#tlAudio{height:32px;max-width:300px}
+#tlBar{display:flex;gap:2px;height:64px;overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:4px;margin:8px 0}
+#tlBar button{flex:0 0 auto;min-width:44px;overflow:hidden;padding:2px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:10px;line-height:1.1;white-space:nowrap}
+#tlBar button.sel{border-color:var(--accent)}#tlBar button.playing{background:var(--accent);color:#161922}
+#tlBar canvas{width:34px;height:34px;border-radius:3px;border:0}
+#sceneList{max-height:330px;overflow-y:auto}.item b{flex:1}.item small{color:var(--soft);font-family:var(--mono)}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--accent);border-radius:9px;padding:10px 16px;font:12px/1.4 var(--mono);max-width:80vw;display:none;z-index:9;white-space:pre-line}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="logo">Bluetooth<b>Laser</b></div>
+  <a class="btn" href="/">← Studio</a>
+  <a class="btn" href="/lasertl.html">◇ Laser Timeline</a>
+  <span class="sp"></span>
+  <span id="status" aria-live="polite">Not connected</span>
+  <select id="speed" title="How fast messages are sent. Use Safe if pictures arrive broken."><option value="30">Safe speed</option><option value="12">Faster (try it)</option></select>
+  <button id="connect" class="pri">Connect</button>
+  <button id="on" disabled>Laser on</button>
+  <button id="off" class="danger" disabled>Laser off</button>
+  <button id="restore" disabled title="Go back to what the projector was doing when you connected">↩ Restore</button>
+</div>
+<div class="bar"><i id="progress"></i></div>
+<div class="note"><b>Laser safety:</b> keep the beam above head height and away from people, mirrors and windows. “Laser off” is not an emergency stop: keep the power plug within reach.
+  For LightElf projectors with the older firmware (advertised as TD5322A or ELF). Close the phone app first: the projector accepts one connection at a time.</div>
+
+<div class="tabs" id="tabs">
+  <button data-tab="pictures" class="on">Built-in pictures</button>
+  <button data-tab="draw">Draw</button>
+  <button data-tab="text">Text</button>
+  <button data-tab="program">Timeline</button>
+  <button data-tab="shows">My laser shows</button>
+  <button data-tab="settings">Settings</button>
+</div>
+
+<main>
+  <section id="pane-pictures">
+    <div class="row" id="picModes"></div>
+    <div class="row">
+      <span class="name">Colour</span><select id="picColor"></select>
+      <button id="picSend" class="pri">Send</button>
+    </div>
+    <div class="row">
+      <span class="name">Play</span>
+      <label><input type="radio" name="play" value="auto" checked> On its own</label>
+      <label><input type="radio" name="play" value="sound"> To sound (its microphone)</label>
+    </div>
+    <div class="row"><span class="name">Speed</span><input type="range" id="picSpeed" min="0" max="100"><span class="val" id="picSpeedv"></span></div>
+    <div class="row"><span class="name">Sound sensitivity</span><input type="range" id="picSens" min="0" max="100"><span class="val" id="picSensv"></span></div>
+    <div id="picPick">
+      <div class="row">
+        <label><input type="checkbox" id="picOnly"> Play only the ticked pictures</label>
+        <button id="picAll">Tick all</button><button id="picNone">Untick all</button><button id="picInvert">Invert</button>
+      </div>
+      <div class="grid" id="picGrid"></div>
+      <p class="hint">Numbers 1–64 are in the same order as the pictures in the LightElf app. The pictures live in the projector.</p>
+    </div>
+  </section>
+
+  <section id="pane-draw" hidden>
+    <div class="cols">
+      <div>
+        <div class="row" id="tools"></div>
+        <div class="row" id="swatches"></div>
+        <canvas id="drawCv" width="800" height="800" aria-label="Drawing area"></canvas>
+        <div class="row">
+          <button id="drawUndo">↶ Undo</button><button id="drawClear">Clear</button>
+          <span class="sp"></span><span class="hint" id="drawCount"></span>
+          <button id="drawSend" class="pri">Send to projector</button>
+        </div>
+        <p class="hint">The projector keeps the last drawing it was sent. It stays after you disconnect and after the power is unplugged, and comes back by itself when powered again. It holds one drawing: anything sent later, including a playing show or timeline, takes its place.</p>
+        <div class="row">
+          <button id="flipX" title="Turns the picture over, left to right">⇆ Flip left/right</button><button id="flipY" title="Turns the picture upside down">⇅ Flip top/bottom</button>
+          <button id="mirrorX" title="Adds a reflection to the right">Mirror beside</button><button id="mirrorY" title="Adds a reflection underneath">Mirror below</button>
+        </div>
+        <div class="row">
+          <input type="text" id="drawWords" placeholder="Words to stamp" maxlength="24" style="flex:1"><button id="drawStamp">Add words</button>
+        </div>
+        <div class="row"><label><input type="checkbox" id="drawAuto"> Send after every change</label></div>
+      </div>
+      <div>
+        <h3>Picture or logo</h3>
+        <div class="row"><label class="btn file">Open a picture or drawing file…<input type="file" id="picFile" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg,.json" hidden></label></div>
+        <div id="traceOpts" hidden>
+          <div class="row"><span class="name">Trace</span><select id="trMode"><option value="outline">Outlines of the shapes</option><option value="line">Middle of the lines (line art)</option></select></div>
+          <div class="row"><span class="name">Colours</span><select id="trColour"></select></div>
+          <div class="row"><span class="name">Detail</span><input type="range" id="trPoints" min="60" max="660" step="20" value="400"><span class="val" id="trPointsv">400</span></div>
+          <div class="row"><span class="name">Ignore faint parts</span><input type="range" id="trThresh" min="5" max="70" value="25"><span class="val" id="trThreshv">25</span></div>
+        </div>
+        <p class="hint">A logo or simple artwork on a plain background traces well. A photograph mostly turns into a tangle: the beam can only draw lines.</p>
+
+        <h3>Drawing files</h3>
+        <div class="row"><input type="text" id="dfName" placeholder="Name this drawing" maxlength="40" style="flex:1" aria-label="Drawing name"><button id="dfSave">Save</button></div>
+        <div class="row"><select id="dfSel" style="flex:1" aria-label="Saved drawings"></select><button id="dfOpen">Open</button><button id="dfDel">Delete</button></div>
+        <div class="row"><button id="dfGet">Download a copy</button><button id="dfTimeline">Add to the timeline</button></div>
+        <p class="hint">Saved drawings are files in your <b>WLI Studio/drawings</b> folder, inside Documents.</p>
+
+        <h3>Effects the projector applies</h3>
+        <p class="hint">These move the picture inside the projector, so you get motion without sending it again. Change one, then send.</p>
+        <div id="drawFx"></div>
+        <div class="row"><span class="name">Point time</span><input type="range" id="pointTime" min="0" max="100"><span class="val" id="pointTimev"></span></div>
+        <div class="row"><button id="fxReset">Reset effects</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="pane-text" hidden>
+    <div class="cols">
+      <div>
+        <p class="hint">Up to 4 lines, each scrolled for its own number of seconds. English letters, numbers and punctuation.</p>
+        <div id="textRows"></div>
+        <div class="row"><span class="name">Colour</span><select id="txColor"></select></div>
+        <div class="row"><span class="name">Scroll speed</span><input type="range" id="txSpeed" min="0" max="100"><span class="val" id="txSpeedv"></span></div>
+        <div class="row"><span class="name">Size</span><input type="range" id="txSize" min="10" max="100"><span class="val" id="txSizev"></span></div>
+        <div class="row"><span class="name">Gap between lines</span><input type="range" id="txDist" min="10" max="100"><span class="val" id="txDistv"></span></div>
+        <div class="row"><button id="textSend" class="pri">Send scrolling text</button><button id="textStill" title="Sends the first line as a drawing">Send first line, not moving</button></div>
+      </div>
+      <div><canvas id="textCv" width="800" height="800" aria-label="Text preview"></canvas></div>
+    </div>
+  </section>
+
+  <section id="pane-program" hidden>
+    <p class="hint">Blocks play one after another, each for its own time. A timeline made only of <b>built-in pictures</b> (up to 20) can be saved into the projector, which then plays it without the computer.
+      Your own drawings cannot be stored in this projector’s program, so a timeline that has them plays from this computer while it stays connected.</p>
+    <div class="row">
+      <label class="btn file">Open music…<input type="file" id="tlMusic" accept="audio/*" hidden></label>
+      <button id="tlExample" title="A countdown and greeting to Auld Lang Syne">✦ New Year example</button>
+      <button id="tlWords" title="3 2 1, HAPPY, NEW YEAR, 2027 as scrolling text that stays in the projector">Store New Year words in the projector</button>
+      <audio id="tlAudio" controls preload="auto" hidden></audio><button id="tlNoMusic" hidden>Remove music</button>
+      <span class="hint" id="tlMusicName"></span>
+    </div>
+    <div id="tlBar" aria-label="Timeline"></div>
+    <div class="row" id="tlInfo"></div>
+    <div class="row">
+      <button id="scPlay" class="pri">▶ Play from this computer</button>
+      <label><input type="checkbox" id="tlLoop" checked> Loop</label>
+      <span class="sp"></span>
+      <button id="scSend">Save into the projector</button>
+    </div>
+    <div class="cols">
+      <div>
+        <div id="sceneList"></div>
+        <div class="row">
+          <button id="scAdd">+ Built-in picture</button><button id="scAddDraw">+ What is in Draw</button>
+        </div>
+        <div class="row"><select id="tlSaved" style="flex:1" aria-label="Saved drawing to add"></select><button id="scAddSaved">+ Saved drawing</button></div>
+        <div class="row">
+          <button id="scCopy">Copy</button><button id="scDel">Delete</button><button id="scUp">↑</button><button id="scDown">↓</button>
+          <button id="scLoad" title="Replace this list with the program the projector reported when you connected">Read from projector</button>
+          <button id="scPreview">Show this block</button>
+        </div>
+      </div>
+      <div id="sceneEdit"></div>
+    </div>
+  </section>
+
+  <section id="pane-shows" hidden>
+    <div class="cols">
+      <div>
+        <div class="row"><span class="name">Saved show</span><select id="showSel" style="flex:1"></select></div>
+        <div class="row"><span class="name">Laser</span><select id="zoneSel"></select></div>
+        <canvas id="showCv" width="800" height="800" aria-label="Show preview"></canvas>
+        <div class="row"><input type="range" id="showT" min="0" max="20" step="0.05" value="0" style="max-width:none"><span class="val" id="showTv" style="width:52px"></span></div>
+        <div class="row">
+          <button id="showPlay">▶ Play on projector</button><button id="showSend" class="pri">Send this moment</button>
+          <label><input type="checkbox" id="showLoop" checked> Loop</label>
+        </div>
+      </div>
+      <div>
+        <div class="row"><span class="name">Detail</span><select id="detail"><option value="120">Low: quickest updates</option><option value="300" selected>Medium</option><option value="660">Full: slowest updates</option></select></div>
+        <p class="hint" id="showInfo"></p>
+        <p class="hint">This firmware only takes whole pictures, so the projector cannot follow fast animation. During play the newest picture is sent as soon as the last one has gone: expect a change about once every one to five seconds, depending on detail.</p>
+        <p class="hint">Saved shows come from the Laser Timeline’s “Into show” button or the Sequencer. The Laser Timeline also has its own “BT” button.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="pane-settings" hidden>
+    <p class="hint">Read from the projector when you connect. Changes are sent straight away.</p>
+    <div class="row"><span class="name">Picture size</span><input type="range" id="stSize" min="10" max="100"><span class="val" id="stSizev"></span></div>
+    <div class="row"><span class="name">Orientation</span><select id="stOrient"></select></div>
+    <div class="row"><span class="name">White balance</span><label><input type="checkbox" id="stWb"> Set red, green and blue by hand</label></div>
+    <div class="row"><span class="name">Red</span><input type="range" id="stR" min="0" max="100"><span class="val" id="stRv"></span></div>
+    <div class="row"><span class="name">Green</span><input type="range" id="stG" min="0" max="100"><span class="val" id="stGv"></span></div>
+    <div class="row"><span class="name">Blue</span><input type="range" id="stB" min="0" max="100"><span class="val" id="stBv"></span></div>
+    <h3>Cable control</h3>
+    <div class="row"><span class="name">DMX address</span><input type="number" id="stAddr" min="1" max="512"><button id="stDmx">Switch to DMX mode</button></div>
+    <p class="hint">In DMX mode the projector takes its orders from the DMX cable. Bluetooth does not carry DMX channel values.</p>
+    <h3>Projector</h3>
+    <p class="hint" id="devInfo">Not connected.</p>
+    <p class="hint">Password, firmware update and factory reset are left to the LightElf app on purpose.</p>
+  </section>
+</main>
+<div id="toast" role="status"></div>
+<script src="laserfont.js"></script>
+<script src="laserfx.js"></script>
+<script src="lasermap.js"></script>
+<script src="laserengine.js"></script>
+<script src="lightelf.js"></script>
+<script src="lightelf-trace.js"></script>
+<script src="lightelf-newyear.js"></script>
+<script src="lightelf-ui.js"></script>
+</body>
+</html>

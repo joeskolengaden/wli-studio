@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
-import urllib.request
+import urllib.error, urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 ENGINE = os.path.join(ROOT, "engine")
@@ -61,8 +61,9 @@ def run_web_tests():
     node = shutil.which("node")
     if not node:                       # the app itself needs no Node; only these tests do
         print(f"  {DIM}skipped: Node.js not installed{RST}"); return
-    r = subprocess.run([node, os.path.join("tests", "laser_test.js")], cwd=ROOT, capture_output=True, text=True, timeout=120)
-    ok("laser effects, mapping, routing") if r.returncode == 0 else bad("laser engine", " | ".join(r.stdout.strip().splitlines()[:6])[:400])
+    for script, what in (("laser_test.js", "laser effects, mapping, routing"), ("lightelf_test.js", "Bluetooth laser protocol and link")):
+        r = subprocess.run([node, os.path.join("tests", script)], cwd=ROOT, capture_output=True, text=True, timeout=120)
+        ok(what) if r.returncode == 0 else bad(what, " | ".join(r.stdout.strip().splitlines()[:6])[:400])
 
 
 def free_port(start=8900):
@@ -166,6 +167,18 @@ def run_api_tests():
             got = json.loads(urllib.request.urlopen(base + "/api/sequence?name=" + urllib.parse.quote(nm), timeout=5).read())
             ok("save/load any show name") if got["data"]["bpm"] == 99 else bad("save/load name", str(got)[:80])
         except Exception as e: bad("save/load name", str(e)[:80])
+
+        # laser drawing files: save, list, open, delete
+        try:
+            names = lambda: json.loads(urllib.request.urlopen(base + "/api/drawings", timeout=5).read())["drawings"]
+            post(base + "/api/drawing", {"name": "Star logo", "data": {"kind": "wli-drawing", "shapes": []}})
+            saved = json.loads(urllib.request.urlopen(base + "/api/drawing?name=Star%20logo", timeout=5).read())["data"]
+            before = names(); post(base + "/api/drawing/delete", {"name": "Star logo"})
+            good = saved["kind"] == "wli-drawing" and before == ["Star logo"] and names() == []
+            try: post(base + "/api/drawing/delete", {"name": "../server"}); good = False
+            except urllib.error.HTTPError as e: good = good and e.code == 400
+            ok("drawing files save, open and delete") if good else bad("drawing files", str(before))
+        except Exception as e: bad("drawing files", str(e)[:80])
 
         # other websites and path tricks are refused
         def status(path, headers=None, body=None):

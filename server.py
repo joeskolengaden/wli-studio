@@ -36,7 +36,8 @@ PROJECTS = os.path.join(DATA, "projects")      # exports (.fseq/.ild) + legacy
 SHOWS = os.path.join(DATA, "shows")            # show directories (patch + groups + controllers)
 SEQS = os.path.join(DATA, "sequences")         # reusable sequences, shared across shows
 FIXLIB = os.path.join(DATA, "fixtures")        # imported fixture profiles (.xmodel/.qxf)
-for _d in (PROJECTS, SHOWS, SEQS, FIXLIB):
+DRAWINGS = os.path.join(DATA, "drawings")      # laser drawing files for the Bluetooth projector
+for _d in (PROJECTS, SHOWS, SEQS, FIXLIB, DRAWINGS):
     os.makedirs(_d, exist_ok=True)
 
 sys.path.insert(0, HERE)
@@ -190,6 +191,10 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, {"shows": self._names(SHOWS)})
         if p == "/api/sequences":
             return self._send(200, {"sequences": self._names(SEQS)})
+        if p == "/api/drawings":
+            return self._send(200, {"drawings": self._names(DRAWINGS)})
+        if p == "/api/drawing":
+            return self._load_json(DRAWINGS, self._q("name"))
         if p == "/api/show":
             return self._load_json(SHOWS, self._q("name"))
         if p == "/api/sequence":
@@ -220,6 +225,10 @@ class H(BaseHTTPRequestHandler):
                 return self._store(SHOWS, self._body())
             if p == "/api/sequence":
                 return self._store(SEQS, self._body())
+            if p == "/api/drawing":
+                return self._store(DRAWINGS, self._body())
+            if p == "/api/drawing/delete":
+                return self._delete(DRAWINGS, self._body())
             if p == "/api/import":
                 return self._import(self._body())
             if p == "/api/import/xlights-bulk":
@@ -558,6 +567,16 @@ class H(BaseHTTPRequestHandler):
         if not SAFE.match(name):
             return self._send(400, {"error": 'name cannot start with a dot or contain / \\ : * ? " < > |'})
         write_json(os.path.join(d, name + ".json"), b.get("data", {}))
+        return self._send(200, {"ok": True, "name": name})
+
+    def _delete(self, d, b):
+        name = b.get("name", "")
+        if not SAFE.match(name):
+            return self._send(400, {"error": "bad name"})
+        fp = os.path.join(d, name + ".json")
+        if not os.path.exists(fp):
+            return self._send(404, {"error": "not found"})
+        os.remove(fp)
         return self._send(200, {"ok": True, "name": name})
 
     def _file(self, rel):

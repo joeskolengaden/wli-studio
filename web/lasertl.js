@@ -866,6 +866,53 @@ function watchDac() {                     // a stream can fail long after it sta
 }
 function fillExpZones() { const s = $("expZone"), cur = s.value; s.innerHTML = options(LZ.zones.map((z) => [z.id, z.name]), cur); }
 
+// ---------- follow the playhead on a LightElf Bluetooth projector ----------
+// It takes whole pictures only (about one a second), so the newest frame is sent
+// each time the last one has gone; anything faster is skipped.
+let btLink = null, btRun = null;
+function btIdle() { btRun = null; $("bt").textContent = "▶ BT"; $("bt").classList.remove("live"); }
+async function btFollow(run) {
+  const L = window.LightElf, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const send = (message) => (btRun === run ? btLink.send(message) : Promise.resolve(false));
+  let last = "", lit = true;
+  try {
+    const info = btLink.info, body = L.patchMode(info.mode, { mode: L.MODES.DRAW });
+    await send(L.powerMessage(true));
+    await send(L.modeMessage(body));
+    while (btRun === run) {
+      const zone = LZ.zones.find((z) => z.id === $("expZone").value) || LZ.zones[0];
+      const res = L.strokesFromPoints(E.zonePoints(LZ, zone.id, UI.t, { points: { spacing: 0.03 } }), 300);
+      if (!res.count) { if (lit) { lit = false; last = ""; await send(L.powerMessage(false)); } else await wait(150); continue; }
+      const message = L.drawingMessage(res.strokes);
+      if (lit && message === last) { await wait(150); continue; }
+      if (!lit) { lit = true; await send(L.powerMessage(true)); }
+      if (await send(message)) last = message;
+    }
+  } catch (e) { if (btRun === run) { btIdle(); toast(e.message, 6000); } }
+}
+async function btToggle() {
+  const L = window.LightElf;
+  if (btRun) {                                           // stop: switch the laser off
+    btIdle();
+    try { await Promise.all([btLink.send(L.powerMessage(false), { urgent: true }), btLink.send(L.powerMessage(false))]); toast("Laser off sent."); }
+    catch (e) { toast(e.message, 6000); }
+    return;
+  }
+  let delay = 30;
+  try { delay = +(JSON.parse(localStorage.getItem("wli_lightelf")) || {}).speed || 30; } catch (e) {}
+  if (!btLink) { btLink = new L.Link(navigator.bluetooth, { delay }); btLink.onchange = () => { if (!btLink.connected) btIdle(); }; }
+  btLink.delay = delay;
+  $("bt").disabled = true;
+  try {
+    if (!btLink.connected) await btLink.connect();
+    btRun = {}; $("bt").textContent = "■ BT"; $("bt").classList.add("live");
+    toast("Following the playhead on " + (btLink.device.name || "the projector") + ". Keep the beam clear of people.", 5000);
+    btFollow(btRun);
+  } catch (e) { toast(e.name === "NotFoundError" ? "No projector picked." : e.message, 8000); }
+  finally { $("bt").disabled = false; }
+}
+addEventListener("pagehide", () => { if (btLink && btLink.connected) btLink.disconnect(); });
+
 // ---------- misc ----------
 function toast(m, ms = 2800) { let t = $("_t"); if (!t) { t = document.createElement("div"); t.id = "_t";
   t.style.cssText = "position:fixed;left:50%;bottom:52px;transform:translateX(-50%);z-index:9;background:#1c212c;color:#e7eaf0;border:1px solid #f0a84a;border-radius:9px;padding:10px 16px;font:12px/1.4 'IBM Plex Mono',monospace;white-space:pre-line;max-width:72vw;pointer-events:none";
@@ -929,6 +976,7 @@ function wire() {
   $("savetoshow").onclick = saveToShow;
   $("loadfromshow").onclick = loadFromShow;
   $("stream").onclick = streamDac;
+  $("bt").onclick = btToggle;
   $("findDac").onclick = findDacs;
   $("fpp").onclick = openFpp;
   $("fppSend").onclick = () => exportForFpp(true);

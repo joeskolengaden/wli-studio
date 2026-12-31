@@ -245,6 +245,76 @@ Both play together in a unified show.
 
 ---
 
+## Bluetooth laser (LightElf)
+
+Small "灯控精灵 / LightElf" projectors (advertised as `TD5322A_…` or `ELF_…`) can be driven straight from
+WLI Studio over Bluetooth, with no DAC or ILDA cable. Open **◇ Bluetooth Laser** in **Google Chrome or
+Microsoft Edge** (Safari and Firefox have no Web Bluetooth), close the phone app, and press **Connect**.
+
+| Tab | What it does |
+|---|---|
+| Built-in pictures | Random, Line, Animation, Christmas and Outdoor modes: tick pictures 1–64, colour, speed, sound reaction |
+| Draw | Freehand, shapes and words in 7 colours; turn a **picture or logo** into a drawing; save and open drawing files; **flip** and **mirror**; plus the projector's own zoom, rotate, 3D tilt and turn, move, wave and draw-on effects |
+| Text | Up to 4 scrolling lines, each with its own time |
+| Timeline | Drawings and built-in pictures one after another, with music from your computer; up to 20 built-in pictures can be saved into the projector |
+| My laser shows | Sends a moment of a saved laser timeline, or follows it while it plays |
+| Settings | Picture size, orientation, white balance, DMX address, DMX mode |
+
+The **▶ BT** button in the Laser Timeline shows what is at the playhead on the projector.
+
+**Picture or logo to drawing.** In **Draw**, choose an image (PNG, JPG, GIF, WebP or SVG). It is traced as
+outlines or centre lines, in the picture's colours or one colour, within the point budget you set. Flat,
+simple artwork on a plain background traces well; photographs do not. **Drawing files** keep your drawings
+in `WLI Studio/drawings`.
+
+**Timeline with music.** **✦ New Year example** loads a countdown and greeting to Auld Lang Syne (the tune is
+made by the app, so there is no file to download). **Open music…** uses your own file. The computer plays the
+music and sends each block just before its beat, so it has to stay connected. The projector has no way to
+receive the music.
+
+**What the projector keeps** (measured on a `TD5322A`):
+
+| Stored | How | Plays without the computer |
+|---|---|---|
+| One drawing | Draw → **Send to projector**. It stays through laser off, disconnecting and unplugging; any later drawing replaces it | Yes |
+| Up to 20 built-in pictures with times and effects | Timeline → **Save into the projector** | Yes |
+| Up to 4 lines of scrolling text | Text → **Send**, or **Store New Year words in the projector** | Yes |
+
+It cannot store a sequence of your own drawings. Showing one built-in picture from the computer overwrites
+the stored program, so the page sends your program back when you press **Laser off** or **Disconnect**.
+
+Limits:
+
+- **Older firmware only** (model below 3, version below 48). Newer units are refused.
+- The older firmware takes **whole pictures, up to 660 points**, so a show updates about once every one to
+  five seconds. It cannot follow fast animation; use the projector's effects for motion, or an Ether Dream.
+- Drawings keep their own colours: the projector's colour and colour-flow effects do nothing to them.
+- Bluetooth carries no DMX channel values, only the switch to DMX mode and the address.
+- The app's password, firmware update and factory reset are deliberately not included.
+- The unit tested shows nothing of its own for the app's "Christmas" scene pictures, so the Timeline does not
+  offer that group.
+- Checked on a real `TD5322A` (model 1, version 2), watching the wall with a camera: connect, drawings,
+  traced logos, words, colours, white balance, size, orientation, rotation, 3D, flip and mirror, scrolling
+  text (one and four lines), built-in pictures, a saved program, the New Year show from the Timeline, following
+  a laser show, and what stays after disconnecting. The link used a test relay, so Chrome's own device chooser
+  has not been exercised.
+- Checked only with a pretend projector in the page: **Send after every change**, **▶ BT**, the
+  **Store New Year words** button and putting a saved program back after a preview.
+- Not tried: the DMX address and DMX mode, the "Faster" speed, sound reaction and a full 20-picture program.
+  Draw-on and point time made no difference the camera could see.
+
+**Turning everything over.** The Flip and Mirror buttons change the picture you are drawing. Scrolling text
+and built-in pictures are made inside the projector, so turn those with **Settings → Orientation**, which
+applies to everything: Normal, Mirrored left/right, Flipped up/down, Turned 180°, and the quarter turns.
+
+**Angles.** Rotation, 3D tilt and 3D turn all use 128 steps to a full circle: 32 is 90°, 64 is 180°.
+
+**Safety:** "Laser off" is a Bluetooth message, not an emergency stop. Keep the power plug within reach and
+the beam away from people, mirrors and windows.
+
+Protocol groundwork: [aderusha/lightelf_laser](https://github.com/aderusha/lightelf_laser) and
+[amirldn/lightelf-td5322a-ble-laser-projector](https://github.com/amirldn/lightelf-td5322a-ble-laser-projector).
+
 ## Outputs & protocols
 
 | Route | How | Set in the top bar |
@@ -359,6 +429,7 @@ make test
 | `profiles.json` | Fixture library + preset definitions (edit to add fixtures) |
 | `web/` | UI — `index.html` + `app.js` (layout/sequencer), `lasertl.*`, `laser.*` |
 | `web/laserfx.js`, `web/lasermap.js`, `web/laserengine.js` | Laser effects and shapes, projector mapping, and point generation |
+| `web/lightelf*.js`, `lightelf.html` | Bluetooth projector: protocol, page, picture tracing and the New Year example |
 | `tests/`, `run_tests.py` | `python3 run_tests.py` runs everything (the laser engine tests also need Node.js) |
 
 ## Requirements
